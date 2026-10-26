@@ -548,10 +548,11 @@ function setupFullscreen() {
     else (stage.requestFullscreen || stage.webkitRequestFullscreen).call(stage)?.catch?.(() => {});
     $('canvas').focus();
   };
-  // the game cycles its camera on Home (fn + Left on a Mac keyboard); the button taps that key
+  // the game cycles its cockpit cameras (cockpit, nose, TV cockpit) on Insert, which Mac keyboards lack, and its broadcast cameras on Home
+  // (fn + Left on a Mac); the button taps Insert
   $('cam').onclick = () => {
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Home' }));
-    setTimeout(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Home' })), 80);   // a tap shorter than a frame is missed
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Insert' }));
+    setTimeout(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Insert' })), 80);   // a tap shorter than a frame is missed
     $('canvas').focus();
   };
   if (!stage.requestFullscreen && !stage.webkitRequestFullscreen) { $('fs').classList.add('hidden'); return; }

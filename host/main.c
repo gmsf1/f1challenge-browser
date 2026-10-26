@@ -101,6 +101,7 @@ int main(int argc, char **argv) {
     snprintf(exe, sizeof exe, "%s/%s", g_game_root, getenv("RC_EXE") ? getenv("RC_EXE") : PROFILE_EXE);
     if (load_image(exe, &g_img)) return 1;
     register_all_functions();
+    PROFILE_POKES;
     fprintf(stderr, "loaded %s: %u imports, %u of them implemented\n", exe, g_img.num_imports, n);
 
     /* The window and its event loop must live on the main thread (macOS); the game gets its own

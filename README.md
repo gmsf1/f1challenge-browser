@@ -8,8 +8,8 @@ No game files are included; bring your own copy.
 
 ## Status
 Boots to the front end, loads Test Day and Practice sessions (tested on Albert Park) and renders the track, sky, pit lane and cars in Chrome
-(WebGPU). Mouse and keyboard work in the menus and on track, and the driving keys and aids you set in the game are kept. A camera button next to the fullscreen button
-cycles the views (the game's own key for that is Home, fn + Left on a Mac). Audio works through a small Miles
+(WebGPU). Mouse and keyboard work in the menus and on track, and the driving keys and aids you set in the game are kept. A camera button at the bottom centre
+cycles the cockpit views (cockpit, nose, TV cockpit): the game's key for that is Insert, which Mac keyboards lack. Home (fn + Left on a Mac) cycles the broadcast cameras. Audio works through a small Miles
 reimplementation (`host/miles.c`: WAV effects, MP3 music via minimp3). The game's own LAN multiplayer works between two browsers (see Multiplayer below).
 Not done: movies (Bink is faked: 1-frame intros, endless menu backdrops) and internet play beyond a relay you run yourself. The game needs about 800 MB of guest heap.
 
@@ -24,7 +24,7 @@ Debug: `http://localhost:8007/?autoplay&log` (host log), `&trace` (each game fun
 The renderer adds two things to the game's own picture, both on by default:
 - A post pass at present time: FXAA plus an edge-limited sharpen, with the 640x480 picture letterboxed into the window. Turn it off with `?rc_post=0` (`RC_POST=0` natively).
 - 16x anisotropic filtering, applied only where the game itself asks for trilinear filtering, so decals such as car sponsors stay where they are. `?rc_no_aa_filter=1` lowers it to 8x.
-- Screen-space shadows (experimental, off by default): a sun button next to the camera button, or `?rc_rtshadow=1`. A pass between the 3D scene and the HUD marches a short ray
+- Screen-space shadows (experimental, off by default): a sun button next to the camera button, or `?rc_rtshadow=1`. While they are on, the game's own shadow level is held at 0 so the two do not overlap (it is put back when they are turned off). A pass between the 3D scene and the HUD marches a short ray
   from every surface toward the sun through the depth buffer and darkens the pixel when something in front of it blocks the ray, which gives the cars, pit crew and walls soft
   shadows on the tarmac. It only sees what is on screen, and the sun is the game's first directional light or, failing that, a fixed high one. Tune with `?rc_rtshadow_strength=0.55`,
   `_dist=4` (metres), `_thick=1.5` and `_steps=16`. It costs about 20% of the frame rate at 2448x1836 (120 down to about 98 game frames a second in the pit lane).
@@ -105,3 +105,4 @@ Not affiliated with or endorsed by Electronic Arts, ISI or Microsoft. All tradem
 The game builds its settings (driving aids, key bindings) from defaults in its code and doesn't always apply the player file in a session,
 so `host/f1c.patches` changes those defaults at translation time (`translator/x86toc.py --patch-imm/--patch-reg`; run `tools/translate_f1c.sh`, then `build_web.sh`).
 The Difficulty presets (function `0x4adf10`) overwrite the driving aids whenever the profile loads or a level is chosen, so the Beginner and Novice presets are patched too. That is why Braking Point Assistance, Spin Recovery and Pit Lane Assistance start Off.
+The Display presets (function `0x4ae9f0`, levels 1 to 4, the last setting every option to its maximum) are applied through a jump table at `0x4af1f4`; `PROFILE_POKES` in `host/profile.f1c.h` points every level at the top one when the game starts, so the display options are at their highest whichever preset the profile holds.

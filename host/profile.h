@@ -15,4 +15,10 @@
  * e.g. { "SOFTWARE\\Vendor\\Game", "InstallDir", 1, PROFILE_GUEST_ROOT, 0 }, */
 #define PROFILE_REGISTRY
 
+/* Statements run once the executable's image is loaded, to change data the game reads from its own image (jump tables, constants): */
+#define PROFILE_POKES ((void)0)
+
+/* Guest address of the game's own shadow-detail setting (0 = off), held at 0 while the screen-space shadows are on. Undefined: not touched. */
+/* #define PROFILE_GAME_SHADOWS 0x00000000 */
+
 #endif

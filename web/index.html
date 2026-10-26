@@ -126,8 +126,10 @@
   #fs, #cam, #shd { position: absolute; right: 12px; bottom: 12px; z-index: 2; width: 40px; height: 40px; display: grid; place-items: center;
     padding: 0; border: 1px solid rgba(255, 255, 255, .18); border-radius: 10px; background: rgba(0, 0, 0, .55); color: #fff;
     backdrop-filter: blur(4px); opacity: 0; transition: opacity .25s ease; }
-  #cam { right: 60px; }
-  #shd { right: 108px; }
+  #cam { left: calc(50% - 46px); right: auto; }
+  #shd { left: calc(50% + 6px); right: auto; }
+  #cam, #shd, #fs { pointer-events: none; }
+  #stage.awake #cam, #stage.awake #shd, #stage.awake #fs { pointer-events: auto; }
   #shd.on { background: rgba(230, 40, 30, .75); border-color: rgba(255, 255, 255, .5); }
   #fs svg, #cam svg, #shd svg { width: 20px; height: 20px; }
   #stage.awake #fs, #fs:focus-visible, #stage.awake #cam, #cam:focus-visible, #stage.awake #shd, #shd:focus-visible { opacity: 1; }
@@ -190,7 +192,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
     </button>
-    <button id="cam" title="Change camera (Home, or fn + Left on a Mac)" aria-label="Change camera">
+    <button id="cam" title="Cycle the cockpit cameras (Insert)" aria-label="Cycle cockpit cameras">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="2.5" y="7" width="13" height="10" rx="2"/><path d="M15.5 11l6-3.5v9l-6-3.5"/></svg>
     </button>
@@ -361,7 +363,8 @@
     <div class="row"><span class="label">Brake bias (F / R)</span><div class="keys"><kbd>[</kbd><kbd>]</kbd></div></div>
     <h3>Camera and session</h3>
     <div class="row"><span class="label">Look left / right</span><div class="keys"><kbd>V</kbd><kbd>N</kbd></div></div>
-    <div class="row"><span class="label">Change camera</span><div class="keys"><kbd>Home</kbd></div></div>
+    <div class="row"><span class="label">Cockpit camera</span><div class="keys"><kbd>Insert</kbd> or the camera button</div></div>
+    <div class="row"><span class="label">TV camera</span><div class="keys"><kbd>Home</kbd></div></div>
     <div class="row"><span class="label">Look behind</span><div class="keys"><kbd>B</kbd></div></div>
     <div class="row"><span class="label">Instant replay</span><div class="keys"><kbd>R</kbd></div></div>
     <div class="row"><span class="label">Restart race</span><div class="keys"><kbd>Y</kbd></div></div>

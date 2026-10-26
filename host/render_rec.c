@@ -4,6 +4,7 @@
  * lists, running vertex shaders, converting changed textures to RGBA, building uniforms and pipeline
  * keys - and emitting self-contained commands for the executor (render_wgpu.c). Natively every
  * command runs immediately; in the browser commands are queued per frame for the page's thread. */
+#include "win32.h"
 #include "render.h"
 #include "render_cmd.h"
 #include "vshader.h"
@@ -551,6 +552,14 @@ static int rec_init(Device *d) {
 }
 
 static void rec_present_impl(Device *d) {
+#ifdef PROFILE_GAME_SHADOWS
+    {   /* the game's own shadows would double the screen-space ones: hold its shadow level at 0 while they are on, put it back after */
+        static int held; static uint32_t saved;
+        uint32_t *lvl = (uint32_t *)HP(PROFILE_GAME_SHADOWS);
+        if (rtshadow_on()) { if (!held) { saved = *lvl; held = 1; LOG("[shadows] the game's own shadow level was %u: held at 0 while the screen-space shadows are on\n", saved); } *lvl = 0; }
+        else if (held) { *lvl = saved; held = 0; }
+    }
+#endif
     CmdPresent *c = cmd_alloc(CMD_PRESENT, sizeof *c);
     c->frame = d->frame;
     g_npj = 0; g_shadow_sent = 0;
