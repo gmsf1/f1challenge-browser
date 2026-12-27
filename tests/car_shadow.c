@@ -10,6 +10,9 @@ int main(void) {
     float wv[16] = {0,0,1,0, 0,1,0,0, -1,0,0,0, 1,2,8,1};
     c->nverts = 3;
     v[1].x = 1; v[2].z = 2;
+    assert(car_mesh(v));
+    assert(car_mesh(&(CVert){.x = -3, .y = 3, .z = 3}));
+    assert(!car_mesh(&(CVert){.z = -3.01f}));
     car_shadow_add(&s, wv, c);
     assert(s.ni == 3 && s.nv == 3 && s.pos[1][2] == 9 && s.pos[2][0] == -1);
     wv[14] = 4;
@@ -18,6 +21,7 @@ int main(void) {
     car_shadow_add(&s, wv, c);
     assert(s.nearest == 4 && s.ni == 6 && s.idx[3] == 5 && s.idx[5] == 3);
     v[0].x = 70;
+    assert(!car_mesh(v));
     car_shadow_add(&s, wv, c);
     assert(s.nv == 6);
     v[0].x = 0;

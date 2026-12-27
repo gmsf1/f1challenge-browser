@@ -530,6 +530,7 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
         if (realism_on() && !rtshadow_on() && !g_shadow_sent && main_view &&
             topo == TOPO_TRIANGLES && st->rs[7] && st->rs[14] && st->depth_stencil &&
             fabsf(st->transform[3][11] - 1.f) < 1e-3f) {
+            c->vehicle = car_mesh(cv);
             if (!g_car) g_car = calloc(1, sizeof *g_car);
             if (g_car) car_shadow_add(g_car, wv, c);
         }

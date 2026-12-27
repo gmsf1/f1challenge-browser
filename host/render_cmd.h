@@ -49,6 +49,7 @@ typedef struct {
     float minz, maxz;
     uint32_t full_viewport;   /* clear quads: ignore vp, cover the whole target */
     uint32_t slot_kind[4], slot_id[4], samp_key[4];
+    uint32_t vehicle;         /* visible pixels stay sharp in the scene pass */
     uint32_t pixel_shader;    /* empty slots read black (pixel shaders) or white (fixed function) */
     int32_t capture_index;    /* debugging: save the back buffer after this draw (native only); -1 none */
     Uniforms u;

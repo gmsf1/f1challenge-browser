@@ -10,14 +10,18 @@ typedef struct {
     uint32_t idx[786432], nv, ni;
 } CarShadow;
 
+static inline int car_mesh(const CVert *v) {
+    /* shortcut: F1 uses small object-local meshes for vehicles and world coordinates for the track.
+       Use explicit material IDs if a mod also draws scenery in vehicle-sized pieces. */
+    return fabsf(v->x) <= 3 && fabsf(v->y) <= 3 && fabsf(v->z) <= 3;
+}
+
 static inline void car_shadow_add(CarShadow *s, const float *wv, const CmdDraw *c) {
     const CVert *v = (const CVert *)(c + 1);
     const uint32_t *idx = (const uint32_t *)(v + c->nverts);
     uint32_t n = c->nindices ? c->nindices : c->nverts;
-    /* shortcut: F1 uses small object-local meshes for vehicles and world coordinates for the track.
-       Use explicit material IDs if a mod also draws scenery in vehicle-sized pieces. */
     if (n < 3 || n % 3 || wv[14] < -4 || wv[14] > 60 || fabsf(wv[12]) > 14 ||
-        fabsf(wv[13]) > 12 || fabsf(v->x) > 3 || fabsf(v->y) > 3 || fabsf(v->z) > 3 ||
+        fabsf(wv[13]) > 12 || !car_mesh(v) ||
         c->nverts > sizeof s->pos / sizeof *s->pos - s->nv || n > sizeof s->idx / sizeof *s->idx - s->ni) return;
     if (!s->nv || wv[14] < s->nearest) s->nearest = wv[14];
     for (uint32_t i = 0; i < c->nverts; i++)
