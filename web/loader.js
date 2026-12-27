@@ -20,9 +20,10 @@ const params = new URLSearchParams(location.search);
 const OPFS_DIR = 'rcgame';
 const WORKERS_RELAY = /^f1challenge\..+\.workers\.dev$/.test(location.hostname)
   ? 'wss://' + location.hostname.replace(/^f1challenge\./, 'f1challenge-relay.') : '';
-const PUBLIC_RELAY = location.hostname.endsWith('.pages.dev') ? `wss://${location.host}/relay` : WORKERS_RELAY;
+const PAGES = location.hostname.endsWith('.pages.dev');
+const PUBLIC_RELAY = PAGES ? `wss://${location.host}/relay` : WORKERS_RELAY;
 const LOCAL_DEV = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(location.hostname);
-if (LOCAL_DEV) document.title += ' · Remastered';
+if (LOCAL_DEV || PAGES) document.title += ' · Remastered';
 const MARKER = '.installed.json';   // { version } once every file is copied
 const NETPLAY_BASE = new URL(params.get('netplay') || './', location.href).href.replace(/\/?$/, '/');
 const status = (t) => { $('status').textContent = t; };
@@ -427,7 +428,7 @@ async function run(session) {
     update();
   }
   M._rc_rtshadow(0);
-  if (LOCAL_DEV) effectButton($('fx'), params.get('rc_realism') !== '0', M._rc_realism);
+  if (LOCAL_DEV || PAGES) effectButton($('fx'), params.get('rc_realism') !== '0', M._rc_realism);
   M._rc_gpu_init(canvas.width, canvas.height);
   new ResizeObserver(() => { sizeCanvas(); M._rc_set_canvas_size(canvas.width, canvas.height); }).observe(canvas);
   hookInput(M, !!session);
