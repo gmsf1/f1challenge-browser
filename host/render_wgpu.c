@@ -289,7 +289,7 @@ static const char WGSL_POST[] =
 "    let halfStep = px * clamp(flow * 0.5, vec2<f32>(-2.0), vec2<f32>(2.0));\n"
 "    let a = textureSampleLevel(prev, smp, in.uv - halfStep, 0.0).rgb;\n"
 "    let b = tap(in.uv + halfStep);\n"
-"    let confidence = 1.0 - smoothstep(0.08, 0.32, length(a-b));\n"
+"    let confidence = 1.0 - smoothstep(0.06, 0.24, max(length(a-b),length(old-m)));\n"
 "    col = clamp(col + confidence * (0.5 * (a+b) - m), vec3<f32>(0.0), vec3<f32>(1.0));\n"
 "  }\n"
 "  return vec4<f32>(col, 1.0);\n"
@@ -378,7 +378,7 @@ static void post_create(void) {
  * It only knows what is on screen, so a car just outside the picture casts nothing. RC_RTSHADOW_STRENGTH (0.55), _DIST (metres, 4),
  * _THICK (metres a blocker may be deeper than the ray before it is ignored, 1.5) and _STEPS (16) tune it. */
 static const char WGSL_RTS[] =
-"struct U { p: vec4<f32>, l: vec4<f32>, q: vec4<f32> };\n"   /* p: m00 m11 m22 m32; l: toward the sun (view space), strength; q: dist thick steps */
+"struct U { p: vec4<f32>, l: vec4<f32>, q: vec4<f32>, up: vec4<f32> };\n"   /* p: m00 m11 m22 m32; l: toward the sun (view space), strength; q: dist thick steps realism */
 "@group(0) @binding(0) var src: texture_2d<f32>;\n"
 "@group(0) @binding(1) var dep: texture_depth_2d;\n"
 "@group(0) @binding(2) var<uniform> u: U;\n"
@@ -389,15 +389,87 @@ static const char WGSL_RTS[] =
 "}\n"
 "fn zview(d: f32) -> f32 { return u.p.w / (d - u.p.z); }\n"
 "fn ign(p: vec2<f32>) -> f32 { return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715)))); }\n"
+/* Reconstruct nearby geometry in view space for short-range ambient occlusion. */
+"fn ambient(ip: vec2<i32>, dims: vec2<f32>, P: vec3<f32>, normal: vec3<f32>) -> f32 {\n"
+"  let radius = clamp(0.10 * u.p.y * dims.y / P.z, 2.0, 20.0);\n"
+"  var sum = 0.0;\n"
+"  var dir = vec2<f32>(1.0, 0.0);\n"
+"  for (var j = 0; j < 12; j++) {\n"
+"    let r = radius * (0.12 + 0.08 * f32(j));\n"
+"    let xy = clamp(ip + vec2<i32>(round(dir * r)), vec2<i32>(0), vec2<i32>(dims)-1);\n"
+"    let z = zview(textureLoad(dep, xy, 0));\n"
+"    let offset = vec2<f32>(xy-ip) * vec2<f32>(2.0, -2.0) / (dims * u.p.xy);\n"
+"    let v = vec3<f32>((P.xy / P.z + offset) * z, z) - P;\n"
+"    let d2 = dot(v,v);\n"
+"    let facing = (dot(normal,v) - 0.003) * inverseSqrt(d2 + 0.00001);\n"
+/* A nearby silhouette can be metres from the surface behind it. Limit occlusion to the sample footprint. */
+"    let span = max(0.002, length(offset) * P.z);\n"
+"    let weight = 1.0 - smoothstep(span, 2.5 * span, abs(v.z));\n"
+"    sum += weight * max(facing - 0.10, 0.0) * max(1.0 - d2 * 6.25, 0.0);\n"
+"    dir = mat2x2<f32>(-0.7374, 0.6755, -0.6755, -0.7374) * dir;\n"
+"  }\n"
+"  return 1.0 - min(0.38, sum * 0.14);\n"
+"}\n"
+/* The D3D8 scene has no roughness buffer. Use a conservative clear coat on nearby bright or saturated surfaces. */
+"fn coat(c: vec3<f32>, P: vec3<f32>, N: vec3<f32>, dims: vec2<f32>) -> vec3<f32> {\n"
+"  let high = max(c.r,max(c.g,c.b));\n"
+"  let chroma = high - min(c.r,min(c.g,c.b));\n"
+"  let gloss = max(smoothstep(0.28,0.65,chroma),smoothstep(0.68,0.95,high)) * (1.0-smoothstep(3.0,12.0,P.z));\n"
+"  if (gloss < 0.01) { return c; }\n"
+"  let V = normalize(P);\n"
+"  let R = reflect(V,N);\n"
+"  let fresnel = pow(1.0 - clamp(dot(-V,N),0.0,1.0), 4.0);\n"
+"  let sky = smoothstep(-0.1,0.18,dot(R,u.up.xyz));\n"
+"  var env = mix(vec3<f32>(0.19,0.20,0.21),vec3<f32>(0.63,0.77,0.9),sky);\n"
+"  for (var i = 1; i <= 10; i++) {\n"
+"    let s = P + R * (0.09 * f32(i*i));\n"
+"    if (s.z < 0.05) { break; }\n"
+"    let uv = vec2<f32>(0.5) + s.xy * u.p.xy / s.z * vec2<f32>(0.5,-0.5);\n"
+"    let edge = min(uv, 1.0-uv);\n"
+"    if (min(edge.x,edge.y) <= 0.0) { break; }\n"
+"    let q = vec2<i32>(uv*dims);\n"
+"    let dz = s.z - zview(textureLoad(dep,q,0));\n"
+"    if (dz > 0.025 && dz < 0.12 * f32(i)) {\n"
+"      env = mix(env,textureLoad(src,q,0).rgb,0.65*smoothstep(0.0,0.15,min(edge.x,edge.y)));\n"
+"      break;\n"
+"    }\n"
+"  }\n"
+"  let glint = pow(max(dot(R,u.l.xyz),0.0),90.0) * 0.38;\n"
+"  return mix(c,env,gloss*(0.09+0.32*fresnel)) + vec3<f32>(1.0,0.94,0.83)*gloss*glint;\n"
+"}\n"
+"fn detail(ip: vec2<i32>, dims: vec2<f32>, c: vec3<f32>, z: f32) -> vec3<f32> {\n"
+"  var step = vec2<i32>(max(2,i32(dims.y/320.0)),0);\n"
+"  var contrast = vec3<f32>(0.0);\n"
+"  for (var i = 0; i < 4; i++) {\n"
+"    let q = clamp(ip+step,vec2<i32>(0),vec2<i32>(dims)-1);\n"
+"    let dz = abs(zview(textureLoad(dep,q,0))-z);\n"
+"    let delta = c - textureLoad(src,q,0).rgb;\n"
+"    let edge = max(dz/max(z,0.01)*8.0,length(delta));\n"
+"    contrast += delta * (1.0-smoothstep(0.12,0.32,edge));\n"
+"    step = vec2<i32>(-step.y,step.x);\n"
+"  }\n"
+"  return c + contrast * 0.05;\n"
+"}\n"
+"fn grade(c: vec3<f32>) -> vec3<f32> {\n"
+"  let y = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));\n"
+"  let sat = 0.87 - 0.22 * smoothstep(0.03, 0.32, c.g - max(c.r,c.b));\n"
+"  let base = clamp(mix(vec3<f32>(y), c, sat),vec3<f32>(0.0),vec3<f32>(1.0));\n"
+"  let curve = mix(base, base * base * (3.0 - 2.0 * base), 0.32);\n"
+"  return curve * vec3<f32>(1.0, 0.984, 0.955) + (1.0-y) * vec3<f32>(0.009, 0.018, 0.035);\n"
+"}\n"
 "@fragment fn fs(in: VO) -> @location(0) vec4<f32> {\n"
 "  let ip = vec2<i32>(in.p.xy);\n"
 "  let col = textureLoad(src, ip, 0);\n"
 "  let d = textureLoad(dep, ip, 0);\n"
-"  if (d >= 0.99999) { return col; }\n"                            /* sky */
 "  let dims = vec2<f32>(textureDimensions(src));\n"
-"  let z = zview(d);\n"
+"  let z = min(zview(d), 2000.0);\n"
 "  let ndc = vec2<f32>(in.p.x / dims.x * 2.0 - 1.0, 1.0 - in.p.y / dims.y * 2.0);\n"
 "  let P = vec3<f32>(ndc.x * z / u.p.x, ndc.y * z / u.p.y, z);\n"
+"  let N = normalize(cross(dpdx(P), dpdy(P)) + vec3<f32>(0.0, 0.0, -1e-9));\n"
+"  if (d >= 0.99999) {\n"
+"    let sky = grade(col.rgb) * (1.0 - vec3<f32>(0.24,0.14,0.04) * smoothstep(0.04,0.52,dot(normalize(P),u.up.xyz)));\n"
+"    return select(col, vec4<f32>(sky, col.a), u.q.w > 0.0);\n"
+"  }\n"
 "  let n = i32(u.q.z);\n"
 "  let jit = ign(in.p.xy);\n"
 "  var occ = 0.0;\n"
@@ -414,7 +486,18 @@ static const char WGSL_RTS[] =
 "    let diff = s.z - zview(sd);\n"                                   /* > 0: the scene is in front of the ray here */
 "    if (diff > 0.03 + 0.012 * z && diff < u.q.y) { occ = max(occ, 1.0 - 0.5 * t / u.q.x); }\n"
 "  }\n"
-"  return vec4<f32>(col.rgb * (1.0 - u.l.w * occ), col.a);\n"
+"  var rgb = col.rgb;\n"
+"  if (u.q.w > 0.0) {\n"
+"    rgb = detail(ip,dims,rgb,z);\n"
+"    if (z < 12.0) { rgb = coat(rgb,P,N,dims); }\n"
+"  }\n"
+"  rgb *= 1.0 - u.l.w * occ;\n"
+"  if (u.q.w > 0.0) {\n"
+"    if (z < 35.0) { rgb *= mix(ambient(ip, dims, P, N), 1.0, smoothstep(18.0, 35.0, z)); }\n"
+"    let haze = 0.34 * (1.0 - exp(-max(z - 8.0, 0.0) * 0.009));\n"
+"    rgb = mix(grade(rgb), vec3<f32>(0.71, 0.77, 0.81), haze);\n"
+"  }\n"
+"  return vec4<f32>(rgb, col.a);\n"
 "}\n";
 static WGPURenderPipeline g_rts_pipe;
 static WGPUBindGroupLayout g_rts_bgl;
@@ -447,7 +530,7 @@ static void rts_bind(WGPUTextureView dv) {
     WGPUBindGroupEntry be[3] = { WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT };
     be[0].binding = 0; be[0].textureView = g_rts_tmp_view;
     be[1].binding = 1; be[1].textureView = dv;
-    be[2].binding = 2; be[2].buffer = g_rts_ubuf; be[2].size = 48;
+    be[2].binding = 2; be[2].buffer = g_rts_ubuf; be[2].size = 64;
     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bgd.layout = g_rts_bgl; bgd.entryCount = 3; bgd.entries = be;
     g_rts_bg = wgpuDeviceCreateBindGroup(g_dev, &bgd);
@@ -498,7 +581,7 @@ static void rts_create(void) {
     pld.bindGroupLayoutCount = 1; pld.bindGroupLayouts = &g_rts_bgl;
     WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(g_dev, &pld);
     WGPUBufferDescriptor ubd = WGPU_BUFFER_DESCRIPTOR_INIT;
-    ubd.size = 48; ubd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+    ubd.size = 64; ubd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
     g_rts_ubuf = wgpuDeviceCreateBuffer(g_dev, &ubd);
     WGPUColorTargetState ct = WGPU_COLOR_TARGET_STATE_INIT;
     ct.format = g_surf_fmt;
@@ -1371,9 +1454,10 @@ static void exec_shadow(const CmdShadow *c) {
     float lv[3] = { L[0] * V[0] + L[1] * V[4] + L[2] * V[8], L[0] * V[1] + L[1] * V[5] + L[2] * V[9], L[0] * V[2] + L[1] * V[6] + L[2] * V[10] };
     float len = sqrtf(lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2]);
     if (len < 1e-6f) return;
-    float u[12] = { c->proj[0], c->proj[5], c->proj[10], c->proj[14],
+    float u[16] = { c->proj[0], c->proj[5], c->proj[10], c->proj[14],
                     lv[0] / len, lv[1] / len, lv[2] / len, g_rts_strength,
-                    g_rts_dist, g_rts_thick, g_rts_steps, 0.f };
+                    g_rts_dist, g_rts_thick, c->shadows ? g_rts_steps : 0.f, (float)c->realism,
+                    V[4], V[5], V[6], 0.f };
     wgpuQueueWriteBuffer(g_queue, g_rts_ubuf, 0, u, sizeof u);
     WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture = g_bb; dst.texture = g_rts_tmp;

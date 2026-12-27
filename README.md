@@ -25,6 +25,7 @@ With Python 3 and the browser build in `build_web/www`, double-click `Start.comm
 Debug: `http://localhost:8007/?autoplay&log` (host log), `&trace` (each game function once), `&d3d=1`, `&fps`, and the `?rc_*` switches below.
 
 ## Picture quality
+- On localhost, **Remastered** adds ambient occlusion, screen-space reflections, distance haze, local contrast and color grading to the 3D scene before the HUD. Move the pointer over the game and click **Remastered** to compare, or start with `?rc_realism=0`. The reflection pass estimates glossy surfaces from brightness and color, so bright track markings may pick up reflections too.
 - The browser interpolates a midpoint between 3D frames when the display consistently refreshes faster than the game. It estimates small edge movements and favors the newest picture where the two frames differ sharply. This can add one refresh of latency. Use `?rc_smooth=0` to disable it. The `?fps` counter reports game frames only.
 - A post pass at present time: FXAA plus an edge-limited sharpen, with the 640x480 picture letterboxed into the window. Turn it off with `?rc_post=0` (`RC_POST=0` natively).
 - 16x anisotropic filtering, applied only where the game itself asks for trilinear filtering, so decals such as car sponsors stay where they are. `?rc_no_aa_filter=1` lowers it to 8x.
@@ -49,6 +50,22 @@ and the original is kept next to it as `.orig`), never on your only copy.
 
 Example for the 2002 cars (a few minutes; each car's archive grows from about 2 MB to 7-14 MB):
 `uv run --with pillow --with numpy python tools/upscale_mas.py "$GAME"/SeasonData/Vehicles/*/2002_*/TEAM.MAS --grain 1.0`
+
+### Toyota TF102 #25 preview
+
+This sample uses Allan McNish's 2002 car. It smooths the close-up body and cockpit meshes using Phong tessellation, with at most 3 mm of curvature added at shared edge midpoints. Seams and hard edges stay straight. A separate livery prefix keeps #24 on the original maps. The **Remastered** button toggles the lighting and post-processing only. Compare the car with your usual installation on port 8007.
+
+To build the preview once, start with the original game in `work/run_web`, install the [Real-ESRGAN executable and models](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases) as above, and use fresh output directories.
+
+```sh
+mkdir work/toyota-textures
+cp work/run_web/SeasonData/Vehicles/Toyota/2002_TF102/TEAM.MAS work/toyota-textures/ai.mas
+uv run --with pillow --with numpy python tools/upscale_mas.py work/toyota-textures/ai.mas \
+  --max-out 4194304 --skip '^(?!TOYOTA(WING|STEERING)?\.BMP$)'
+uv run --with numpy python tools/toyota25.py work/run_web work/toyota-textures/ai.mas work/toyota25
+```
+
+Run `python3 web/serve.py --port 8009 --game work/toyota25` and open [the local preview](http://localhost:8009/?autoplay). The first launch imports the copy into separate browser storage. Select **2002 → Toyota → Allan McNish** if your profile defaults to another car. Use Test Day for comparison. A full grid with enlarged textures can exhaust the game heap.
 
 ## Multiplayer
 `host/winsock.c` implements the game's Winsock calls on a virtual LAN. Players in one room get addresses `10.77.0.<id>`, and UDP broadcast, UDP and TCP

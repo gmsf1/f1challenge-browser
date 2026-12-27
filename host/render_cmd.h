@@ -74,7 +74,7 @@ typedef struct { CmdHdr h; uint32_t frame, screenshot; } CmdPresent;
 /* Screen-space shadows (RC_RTSHADOW): sent once a frame, when the 3D scene is complete and the 2D HUD is about to be drawn. view and proj are the
    scene camera's Direct3D matrices; light is the direction the first enabled directional light travels in (world space) and light[3] is 1 if the
    game has one. The executor darkens the back buffer where a ray from the surface toward the light hits something in the depth buffer. */
-typedef struct { CmdHdr h; float view[16], proj[16], light[4]; } CmdShadow;
+typedef struct { CmdHdr h; float view[16], proj[16], light[4]; uint32_t shadows, realism; } CmdShadow;
 
 /* executor entry points */
 void gpu_exec(const CmdHdr *c);              /* native: run one command now */

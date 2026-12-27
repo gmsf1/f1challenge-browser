@@ -22,6 +22,7 @@ const WORKERS_RELAY = /^f1challenge\..+\.workers\.dev$/.test(location.hostname)
   ? 'wss://' + location.hostname.replace(/^f1challenge\./, 'f1challenge-relay.') : '';
 const PUBLIC_RELAY = location.hostname.endsWith('.pages.dev') ? `wss://${location.host}/relay` : WORKERS_RELAY;
 const LOCAL_DEV = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(location.hostname);
+if (LOCAL_DEV) document.title += ' · Remastered';
 const MARKER = '.installed.json';   // { version } once every file is copied
 const NETPLAY_BASE = new URL(params.get('netplay') || './', location.href).href.replace(/\/?$/, '/');
 const status = (t) => { $('status').textContent = t; };
@@ -415,11 +416,18 @@ async function run(session) {
     }],
   });
   const canvas = $('canvas');
-  // the shadow button: screen-space shadows (host/render_rec.c, render_wgpu.c); ?rc_rtshadow=1 starts with them on
-  let shadows = /^(1|true|on)$/i.test(params.get('rc_rtshadow') || '');
-  M._rc_rtshadow(shadows ? 1 : 0);
-  $('shd').classList.toggle('on', shadows);
-  $('shd').onclick = () => { shadows = !shadows; M._rc_rtshadow(shadows ? 1 : 0); $('shd').classList.toggle('on', shadows); $('canvas').focus(); };
+  function effectButton(button, enabled, apply) {
+    const update = () => {
+      apply(enabled ? 1 : 0);
+      button.classList.toggle('on', enabled);
+      button.setAttribute('aria-pressed', String(enabled));
+    };
+    button.classList.remove('hidden');
+    button.onclick = () => { enabled = !enabled; update(); canvas.focus(); };
+    update();
+  }
+  effectButton($('shd'), /^(1|true|on)$/i.test(params.get('rc_rtshadow') || ''), M._rc_rtshadow);
+  if (LOCAL_DEV) effectButton($('fx'), params.get('rc_realism') !== '0', M._rc_realism);
   M._rc_gpu_init(canvas.width, canvas.height);
   new ResizeObserver(() => { sizeCanvas(); M._rc_set_canvas_size(canvas.width, canvas.height); }).observe(canvas);
   hookInput(M, !!session);

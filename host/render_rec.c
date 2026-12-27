@@ -133,6 +133,8 @@ static struct { float view[16], proj[16], light[4]; uint32_t n; } g_pj[4];
 static int g_npj, g_shadow_sent;
 
 volatile int g_rtshadow = -1;   /* -1: not read yet (RC_RTSHADOW); the page's shadow button sets it */
+static int g_realism;
+static int realism_on(void) { return __atomic_load_n(&g_realism, __ATOMIC_RELAXED); }
 static int rtshadow_on(void) {
     if (g_rtshadow < 0) { const char *e = getenv("RC_RTSHADOW"); g_rtshadow = e && *e && *e != '0'; }
     return g_rtshadow;
@@ -140,6 +142,7 @@ static int rtshadow_on(void) {
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 EMSCRIPTEN_KEEPALIVE void rc_rtshadow(int on) { g_rtshadow = on != 0; }
+EMSCRIPTEN_KEEPALIVE void rc_realism(int on) { __atomic_store_n(&g_realism, on != 0, __ATOMIC_RELAXED); }
 #endif
 
 static void scene_note(const DevState *st) {
@@ -173,6 +176,8 @@ static void shadow_before_2d(void) {
     if (g_pj[b].n < 50) return;   /* menus and the pit-garage preview draw a few dozen */
     g_shadow_sent = 1;
     CmdShadow *c = cmd_alloc(CMD_SHADOW, sizeof *c);
+    c->shadows = rtshadow_on();
+    c->realism = realism_on();
     memcpy(c->view, g_pj[b].view, sizeof c->view); memcpy(c->proj, g_pj[b].proj, sizeof c->proj); memcpy(c->light, g_pj[b].light, sizeof c->light);
     cmd_end();
 }
@@ -431,7 +436,7 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
         if (t && t->type == RT_TEXTURE && !(t->usage & 1)) sync_texture(d, t);
     }
 
-    if (rtshadow_on() && L.pos_type == 0x4 && !g_last_target.color_id) shadow_before_2d();
+    if ((rtshadow_on() || realism_on()) && L.pos_type == 0x4 && !g_last_target.color_id) shadow_before_2d();
     /* Keep shared vertices on indexed meshes. Sparse ranges still use a flat list. */
     uint32_t lo = UINT32_MAX, hi = 0;
     for (uint32_t i = 0; i < n; i++) { if (idx[i] < lo) lo = idx[i]; if (idx[i] > hi) hi = idx[i]; }
@@ -534,7 +539,7 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
        2 is "cull front" and 3 "cull back": pipeline_for() maps the values as they are */
     { static int nocull = -1; if (nocull < 0) nocull = getenv("RC_NO_CULL") != NULL; if (nocull) k.cull = 1; }   /* debug: show culled faces */
     c->key = k;
-    if (rtshadow_on() && k.zen && k.zwrite && L.pos_type != 0x4 && !g_last_target.color_id) scene_note(st);
+    if ((rtshadow_on() || realism_on()) && k.zen && k.zwrite && L.pos_type != 0x4 && !g_last_target.color_id) scene_note(st);
     c->vp[0] = (float)st->viewport.x; c->vp[1] = (float)st->viewport.y;
     c->vp[2] = (float)(st->viewport.w ? st->viewport.w : g_tgt_lw);
     c->vp[3] = (float)(st->viewport.h ? st->viewport.h : g_tgt_lh);
