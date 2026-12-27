@@ -435,16 +435,16 @@ async function run(session) {
   const frame = (t) => {
     poll(M);
     if (!session || t >= due - 4) {
-      if (M._rc_gpu_pump(1)) { due = Math.max(due + 1000 / 60, t - 4); }
-    } else M._rc_gpu_pump(0);   // mid-frame readbacks only
+      if (M._rc_gpu_pump(1, t)) { due = Math.max(due + 1000 / 60, t - 4); }
+    } else M._rc_gpu_pump(0, t);   // spare refresh, no new lockstep frame
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
   // readbacks mid-frame are answered without waiting for vsync; online, the pad is also sampled here
-  setInterval(() => { if (session) poll(M); M._rc_gpu_pump(0); }, 1);
+  setInterval(() => { if (session) poll(M); M._rc_gpu_pump(0, 0); }, 1);
   // Online, a hidden tab still has to present frames (browsers pause requestAnimationFrame there), or the
   // lockstep would freeze every other player with it. The same goes for a LAN game: a frozen peer times out.
-  if (session || lan) setInterval(() => { if (document.hidden) { poll(M); M._rc_gpu_pump(1); } }, 16);
+  if (session || lan) setInterval(() => { if (document.hidden) { poll(M); M._rc_gpu_pump(1, 0); } }, 16);
   canvas.focus();
   window.recomp = M;
 }

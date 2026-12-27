@@ -52,8 +52,8 @@ typedef struct {
     uint32_t pixel_shader;    /* empty slots read black (pixel shaders) or white (fixed function) */
     int32_t capture_index;    /* debugging: save the back buffer after this draw (native only); -1 none */
     Uniforms u;
-    uint32_t nverts;
-    /* CVert verts[nverts] follow */
+    uint32_t nverts, nindices;
+    /* CVert verts[nverts], then uint32_t indices[nindices] */
 } CmdDraw;
 
 /* RGBA8 levels follow: for each level, w*h*4 bytes */

@@ -432,9 +432,20 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
     }
 
     if (rtshadow_on() && L.pos_type == 0x4 && !g_last_target.color_id) shadow_before_2d();
-    CmdDraw *c = cmd_alloc(CMD_DRAW, sizeof *c + (size_t)n * sizeof(CVert));
+    /* Keep shared vertices on indexed meshes. Sparse ranges still use a flat list. */
+    uint32_t lo = UINT32_MAX, hi = 0;
+    for (uint32_t i = 0; i < n; i++) { if (idx[i] < lo) lo = idx[i]; if (idx[i] > hi) hi = idx[i]; }
+    uint32_t range = hi - lo + 1;
+    int indexed = range && range < n - n / 10;
+    uint32_t nv = indexed ? range : n;
+    CmdDraw *c = cmd_alloc(CMD_DRAW, sizeof *c + (size_t)nv * sizeof(CVert) + (indexed ? (size_t)n * 4 : 0));
     CVert *cv = (CVert *)(c + 1);
-    c->nverts = n;
+    c->nverts = nv;
+    if (indexed) {
+        c->nindices = n;
+        uint32_t *out = (uint32_t *)(cv + nv);
+        for (uint32_t i = 0; i < n; i++) out[i] = idx[i] - lo;
+    }
     c->capture_index = g_snap_detail ? (int32_t)(g_f_drawn - 1) : -1;
     if (sh) {
         VsStreams vss;
@@ -449,26 +460,19 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
         mat_mul(st->transform[256], st->transform[2], wv);
         mat_mul(wv, st->transform[3], ff_mvp);
         vss.ff_mvp = ff_mvp;
-        /* run the shader once per distinct vertex: over the referenced range when it is compact */
-        uint32_t lo = 0xFFFFFFFFu, hi = 0;
-        for (uint32_t i = 0; i < n; i++) { if (idx[i] < lo) lo = idx[i]; if (idx[i] > hi) hi = idx[i]; }
-        uint32_t range = n ? hi - lo + 1 : 0;
-        int use_range = range <= 2 * n + 64;
-        CVert *tmp = use_range ? malloc(sizeof(CVert) * (range ? range : 1)) : NULL;
-        for (uint32_t i = 0; i < (use_range ? range : n); i++) {
+        for (uint32_t i = 0; i < nv; i++) {
             VsOut o;
             extern int vs_trace;
             vs_trace = g_snap_detail && i == 0 && st->vs == g_trace_vs;
-            vs_run(sh, (const float (*)[4])st->vs_const, &vss, use_range ? lo + i : idx[i], &o);
+            vs_run(sh, (const float (*)[4])st->vs_const, &vss, indexed ? lo + i : idx[i], &o);
             vs_trace = 0;
-            CVert *v = use_range ? &tmp[i] : &cv[i];
+            CVert *v = &cv[i];
             v->x = o.pos[0]; v->y = o.pos[1]; v->z = o.pos[2]; v->w = o.pos[3];
             v->diffuse = pack_color(o.d0); v->specular = pack_color(o.d1);
             memcpy(v->tc, o.tex, sizeof v->tc);
         }
-        if (use_range) { for (uint32_t i = 0; i < n; i++) cv[i] = tmp[idx[i] - lo]; free(tmp); }
     } else {
-        for (uint32_t i = 0; i < n; i++) convert_vertex(vb + (size_t)idx[i] * stride, &L, &cv[i]);
+        for (uint32_t i = 0; i < nv; i++) convert_vertex(vb + (size_t)(indexed ? lo + i : idx[i]) * stride, &L, &cv[i]);
     }
     free(idx);
 
@@ -552,6 +556,14 @@ static int rec_init(Device *d) {
 }
 
 static void rec_present_impl(Device *d) {
+#ifdef PROFILE_MAX_DETAIL
+    {
+        static const struct { uint32_t addr, val; } md[] = PROFILE_MAX_DETAIL;
+        static int enabled = -1;
+        if (enabled < 0) { const char *e = getenv("RC_MAXDETAIL"); enabled = !e || strcmp(e, "0"); }
+        if (enabled) for (size_t i = 0; i < sizeof md / sizeof md[0]; i++) *(uint32_t *)HP(md[i].addr) = md[i].val;
+    }
+#endif
 #ifdef PROFILE_GAME_SHADOWS
     {   /* the game's own shadows would double the screen-space ones: hold its shadow level at 0 while they are on, put it back after */
         static int held; static uint32_t saved;

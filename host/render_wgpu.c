@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include "frame_pacing.h"
 #endif
 
 extern int g_window_w, g_window_h;
@@ -184,6 +185,10 @@ static uint32_t g_vpos, g_upos;
 #define VBUF_SIZE (32u << 20)
 #define UBUF_SIZE (8u << 20)
 #define USTRIDE 512u
+#ifdef __EMSCRIPTEN__
+/* Cross the Wasm/WebGPU boundary twice per batch instead of twice per draw. */
+static uint8_t *g_vertices, *g_uniforms;
+#endif
 static WGPUBindGroup g_bg_u;
 static GTex g_white, g_black;
 static WGPUSampler g_samplers[1024];   /* indexed by sampler key: never evicted while in use */
@@ -247,10 +252,11 @@ static void on_error(WGPUDevice const *d, WGPUErrorType t, WGPUStringView msg, v
 static const char WGSL_POST[] =
 "@group(0) @binding(0) var src: texture_2d<f32>;\n"
 "@group(0) @binding(1) var smp: sampler;\n"
-"struct VO { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32> };\n"
-"@vertex fn vs(@builtin(vertex_index) i: u32) -> VO {\n"
+"@group(0) @binding(2) var prev: texture_2d<f32>;\n"
+"struct VO { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) @interpolate(flat) midpoint: u32 };\n"
+"@vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) midpoint: u32) -> VO {\n"
 "  let x = f32((i << 1u) & 2u); let y = f32(i & 2u);\n"
-"  var o: VO; o.uv = vec2<f32>(x, y); o.p = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); return o;\n"
+"  var o: VO; o.midpoint = midpoint; o.uv = vec2<f32>(x, y); o.p = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); return o;\n"
 "}\n"
 "fn tap(uv: vec2<f32>) -> vec3<f32> { return textureSampleLevel(src, smp, uv, 0.0).rgb; }\n"
 "fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.299, 0.587, 0.114)); }\n"
@@ -275,38 +281,75 @@ static const char WGSL_POST[] =
 "  let e = tap(in.uv + vec2<f32>(1.0, 0.0) * px);  let w = tap(in.uv + vec2<f32>(-1.0, 0.0) * px);\n"
 "  let lo = min(m, min(min(n, s), min(e, w))); let hi = max(m, max(max(n, s), max(e, w)));\n"
 "  col = clamp(col + (col - (n + s + e + w) * 0.25) * 0.25, lo, hi);\n"
+"  if (in.midpoint != 0u) {\n"
+/* Estimate motion normal to a local edge. Reject mismatched samples on cuts and fast motion. */
+"    let old = textureSampleLevel(prev, smp, in.uv, 0.0).rgb;\n"
+"    let grad = vec2<f32>(luma(e-w), luma(s-n)) * 0.5;\n"
+"    let flow = grad * (luma(old) - lm) / (dot(grad, grad) + 0.002);\n"
+"    let halfStep = px * clamp(flow * 0.5, vec2<f32>(-2.0), vec2<f32>(2.0));\n"
+"    let a = textureSampleLevel(prev, smp, in.uv - halfStep, 0.0).rgb;\n"
+"    let b = tap(in.uv + halfStep);\n"
+"    let confidence = 1.0 - smoothstep(0.08, 0.32, length(a-b));\n"
+"    col = clamp(col + confidence * (0.5 * (a+b) - m), vec3<f32>(0.0), vec3<f32>(1.0));\n"
+"  }\n"
 "  return vec4<f32>(col, 1.0);\n"
 "}\n";
 static WGPURenderPipeline g_post_pipe;
 static WGPUBindGroupLayout g_post_bgl;
 static WGPUSampler g_post_smp;
 static WGPUBindGroup g_post_bg;
+static WGPUTexture g_history;
+static int g_smooth, g_midpoint;
+#ifdef __EMSCRIPTEN__
+static FramePacing g_pacing;
+static int g_scene_draws, g_last_scene;
+#endif
 
 static void post_rebind(void) {   /* the back buffer was (re)created */
     if (!g_post_bgl) return;
     if (g_post_bg) wgpuBindGroupRelease(g_post_bg);
-    WGPUBindGroupEntry be[2] = { WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT };
+    if (g_history) { wgpuTextureRelease(g_history); g_history = NULL; }
+    g_midpoint = 0;
+#ifdef __EMSCRIPTEN__
+    g_pacing = (FramePacing){0};
+    g_last_scene = 0;
+#endif
+    if (g_smooth) {
+        WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        td.size = (WGPUExtent3D){ (uint32_t)g_surf_w, (uint32_t)g_surf_h, 1 };
+        td.format = g_surf_fmt;
+        td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+        g_history = wgpuDeviceCreateTexture(g_dev, &td);
+    }
+    WGPUBindGroupEntry be[3] = { WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT };
     be[0].binding = 0; be[0].textureView = g_bb_view;
     be[1].binding = 1; be[1].sampler = g_post_smp;
+    be[2].binding = 2; be[2].textureView = g_history ? wgpuTextureCreateView(g_history, NULL) : g_bb_view;
     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    bgd.layout = g_post_bgl; bgd.entryCount = 2; bgd.entries = be;
+    bgd.layout = g_post_bgl; bgd.entryCount = 3; bgd.entries = be;
     g_post_bg = wgpuDeviceCreateBindGroup(g_dev, &bgd);
+    if (g_history) wgpuTextureViewRelease(be[2].textureView);
 }
 
 static void post_create(void) {
     const char *e = getenv("RC_POST");
     if (e && *e == '0') return;
+#ifdef __EMSCRIPTEN__
+    e = getenv("RC_SMOOTH");
+    g_smooth = !e || *e != '0';
+#endif
     WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
     src.code = sv(WGSL_POST);
     WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     smd.nextInChain = &src.chain;
     WGPUShaderModule mod = wgpuDeviceCreateShaderModule(g_dev, &smd);
-    WGPUBindGroupLayoutEntry le[2] = { WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT };
+    WGPUBindGroupLayoutEntry le[3] = { WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT };
     le[0].binding = 0; le[0].visibility = WGPUShaderStage_Fragment;
     le[0].texture.sampleType = WGPUTextureSampleType_Float; le[0].texture.viewDimension = WGPUTextureViewDimension_2D;
     le[1].binding = 1; le[1].visibility = WGPUShaderStage_Fragment; le[1].sampler.type = WGPUSamplerBindingType_Filtering;
+    le[2] = le[0]; le[2].binding = 2;
     WGPUBindGroupLayoutDescriptor bd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    bd.entryCount = 2; bd.entries = le;
+    bd.entryCount = 3; bd.entries = le;
     g_post_bgl = wgpuDeviceCreateBindGroupLayout(g_dev, &bd);
     WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     pld.bindGroupLayoutCount = 1; pld.bindGroupLayouts = &g_post_bgl;
@@ -585,7 +628,11 @@ static void create_resources(void) {
     g_pl = wgpuDeviceCreatePipelineLayout(g_dev, &pld);
 
     WGPUBufferDescriptor bdesc = WGPU_BUFFER_DESCRIPTOR_INIT;
-    bdesc.size = VBUF_SIZE; bdesc.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst;
+#ifdef __EMSCRIPTEN__
+    g_vertices = calloc(1, VBUF_SIZE + UBUF_SIZE);
+    if (g_vertices) g_uniforms = g_vertices + VBUF_SIZE;
+#endif
+    bdesc.size = VBUF_SIZE; bdesc.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst;
     g_vbuf = wgpuDeviceCreateBuffer(g_dev, &bdesc);
     bdesc.size = UBUF_SIZE; bdesc.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
     g_ubuf = wgpuDeviceCreateBuffer(g_dev, &bdesc);
@@ -918,6 +965,10 @@ static void destroy_retired(void) {
 static void submit(void) {
     end_pass();
     if (g_enc) {
+#ifdef __EMSCRIPTEN__
+        if (g_vertices && g_vpos) wgpuQueueWriteBuffer(g_queue, g_vbuf, 0, g_vertices, g_vpos);
+        if (g_uniforms && g_upos) wgpuQueueWriteBuffer(g_queue, g_ubuf, 0, g_uniforms, g_upos);
+#endif
         WGPUCommandBuffer cb = wgpuCommandEncoderFinish(g_enc, NULL);
         wgpuQueueSubmit(g_queue, 1, &cb);
         wgpuCommandBufferRelease(cb);
@@ -937,6 +988,15 @@ static void begin_frame(void) {
         g_tgt_color = g_tgt_depth = NULL;
         g_tgt_w = (uint32_t)g_surf_w; g_tgt_h = (uint32_t)g_surf_h;
     }
+#ifdef __EMSCRIPTEN__
+    if (g_midpoint) {
+        if (!g_enc) g_enc = wgpuDeviceCreateCommandEncoder(g_dev, NULL);
+        WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        src.texture = g_bb; dst.texture = g_history;
+        WGPUExtent3D ex = { (uint32_t)g_surf_w, (uint32_t)g_surf_h, 1 };
+        wgpuCommandEncoderCopyTextureToTexture(g_enc, &src, &dst, &ex);
+    }
+#endif
     g_frame_open = 1;
 }
 
@@ -1185,8 +1245,13 @@ static void exec_clear(const CmdClear *c) {
 
 static void exec_draw(const CmdDraw *c) {
     begin_frame();
+#ifdef __EMSCRIPTEN__
+    if (!g_tgt_gs && c->key.zen && c->u.flags[0] != 1) g_scene_draws++;
+#endif
     if (!g_pass) begin_pass(0, 0, 1.f, 0);
-    uint32_t n = c->nverts, bytes = n * (uint32_t)sizeof(CVert);
+    uint32_t n = c->nverts, vertex_bytes = n * (uint32_t)sizeof(CVert);
+    uint32_t bytes = vertex_bytes + 4 * c->nindices;
+    if (bytes > VBUF_SIZE) { fprintf(stderr, "[wgpu] draw exceeds vertex buffer (%u bytes)\n", bytes); return; }
     if (g_vpos + bytes > VBUF_SIZE || g_upos + USTRIDE > UBUF_SIZE) { submit(); begin_pass(0, 0, 1.f, 0); }
 
     PsProgram *ps = c->key.ps ? ps_program(c->key.ps) : NULL;
@@ -1202,8 +1267,16 @@ static void exec_draw(const CmdDraw *c) {
             views[s] = gs && !gs->depth && gs->view != g_tgt_color ? gs->view : g_black.view;
         }
     }
-    wgpuQueueWriteBuffer(g_queue, g_vbuf, g_vpos, c + 1, bytes);
-    wgpuQueueWriteBuffer(g_queue, g_ubuf, g_upos, &c->u, sizeof c->u);
+#ifdef __EMSCRIPTEN__
+    if (g_vertices) {
+        memcpy(g_vertices + g_vpos, c + 1, bytes);
+        memcpy(g_uniforms + g_upos, &c->u, sizeof c->u);
+    } else
+#endif
+    {
+        wgpuQueueWriteBuffer(g_queue, g_vbuf, g_vpos, c + 1, bytes);
+        wgpuQueueWriteBuffer(g_queue, g_ubuf, g_upos, &c->u, sizeof c->u);
+    }
 
     WGPUBindGroupEntry te[8];
     for (int i = 0; i < 4; i++) {
@@ -1250,8 +1323,11 @@ static void exec_draw(const CmdDraw *c) {
     uint32_t off = g_upos;
     wgpuRenderPassEncoderSetBindGroup(g_pass, 0, g_bg_u, 1, &off);
     wgpuRenderPassEncoderSetBindGroup(g_pass, 1, bg, 0, NULL);   /* owned by the cache */
-    wgpuRenderPassEncoderSetVertexBuffer(g_pass, 0, g_vbuf, g_vpos, bytes);
-    wgpuRenderPassEncoderDraw(g_pass, n, 1, 0, 0);
+    wgpuRenderPassEncoderSetVertexBuffer(g_pass, 0, g_vbuf, g_vpos, vertex_bytes);
+    if (c->nindices) {
+        wgpuRenderPassEncoderSetIndexBuffer(g_pass, g_vbuf, WGPUIndexFormat_Uint32, g_vpos + vertex_bytes, 4 * c->nindices);
+        wgpuRenderPassEncoderDrawIndexed(g_pass, c->nindices, 1, 0, 0, 0);
+    } else wgpuRenderPassEncoderDraw(g_pass, n, 1, 0, 0);
     if (g_tgt_gs) g_tgt_gs->gpu_dirty = 1;
     g_vpos += (bytes + 255) & ~255u;
     g_upos += USTRIDE;
@@ -1315,6 +1391,8 @@ static void exec_shadow(const CmdShadow *c) {
     wgpuRenderPassEncoderRelease(pe);
 }
 
+static void present_surface(int midpoint);
+
 static void exec_present(const CmdPresent *c) {
     begin_frame();
     use_backbuffer();
@@ -1324,8 +1402,15 @@ static void exec_present(const CmdPresent *c) {
     if (c->screenshot) { char path[256]; snprintf(path, sizeof path, "/tmp/rc_frame_%u.png", c->frame); capture_png(path); }
 #else
     (void)c;
+    g_last_scene = g_scene_draws >= 50;
+    g_scene_draws = 0;
+    if (!g_last_scene) g_midpoint = 0;
 #endif
     g_frame_open = 0;
+    present_surface(g_midpoint);
+}
+
+static void present_surface(int midpoint) {
     /* copy the back buffer to the window */
     WGPUSurfaceTexture cur = WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(g_surface, &cur);
@@ -1344,7 +1429,7 @@ static void exec_present(const CmdPresent *c) {
             wgpuRenderPassEncoderSetBindGroup(pe, 0, g_post_bg, 0, NULL);
             wgpuRenderPassEncoderSetViewport(pe, (float)((g_win_w - g_surf_w) / 2), (float)((g_win_h - g_surf_h) / 2),
                                              (float)g_surf_w, (float)g_surf_h, 0.f, 1.f);
-            wgpuRenderPassEncoderDraw(pe, 3, 1, 0, 0);
+            wgpuRenderPassEncoderDraw(pe, 3, 1, 0, midpoint);
             wgpuRenderPassEncoderEnd(pe);
             wgpuRenderPassEncoderRelease(pe);
             wgpuTextureViewRelease(v);
@@ -1500,9 +1585,8 @@ static int run_chunk(Chunk *ch) {
     return 0;
 }
 
-/* page thread: run queued commands. A chunk that ends a frame (and so presents) only runs when
-   allow_present is set - the page passes 1 from requestAnimationFrame. Returns frames presented. */
-EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present) {
+/* Only count real game frames for lockstep. Timer pumps have no display timestamp. */
+EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present, double now) {
     int presented = 0;
     if (!g_ready) return 0;
     while (!g_rb_pending) {
@@ -1510,6 +1594,9 @@ EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present) {
         Chunk *ch = g_q_head;
         pthread_mutex_unlock(&g_q_lock);
         if (!ch || (ch->ends_frame && !allow_present)) break;
+        if (ch->ends_frame) {
+            g_midpoint = g_history && frame_midpoint(&g_pacing, now, 1) && g_last_scene && !g_frame_open;
+        } else g_midpoint = 0;  /* a readback may overwrite the back buffer */
         if (run_chunk(ch)) break;   /* readback in flight: resume when it is mapped */
         pthread_mutex_lock(&g_q_lock);
         g_q_head = ch->next;
@@ -1519,6 +1606,11 @@ EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present) {
         if (ch->ends_frame) { presented++; allow_present = 0; }
         free(ch->buf);
         free(ch);
+    }
+    if (!presented && now > 0 && g_history) {
+        frame_midpoint(&g_pacing, now, 0);
+        if (g_midpoint && !g_frame_open) present_surface(0);
+        g_midpoint = 0;
     }
     return presented;
 }

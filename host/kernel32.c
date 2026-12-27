@@ -802,6 +802,7 @@ W(CreateFileA) {
         for (char *p = dir + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(dir, 0755); *p = '/'; }
     }
     int fd = open(host, fl, 0644);
+    if ((fl & O_CREAT) && !exists) paths_changed();
     if (fd >= 0 || !g_log) LOG("[file] CreateFileA(%s -> %s, disp %u) = %s\n", name, host, disp, fd >= 0 ? "ok" : strerror(errno));
     else {   /* the game probes many folders before it finds a file: say each missing name only once */
         static uint32_t seen[4096];
@@ -884,6 +885,7 @@ W(DeleteFileA) {
     char host[1024];
     map_path(GSTR(ARG(0)), host, sizeof host);
     int r = unlink(host);
+    if (!r) paths_changed();
     LOG("[file] DeleteFileA(%s) = %s\n", GSTR(ARG(0)), r ? strerror(errno) : "ok");
     RET(1, r == 0);
 }
@@ -892,6 +894,7 @@ W(MoveFileA) {
     map_path(GSTR(ARG(0)), a, sizeof a);
     map_path(GSTR(ARG(1)), b, sizeof b);
     int r = rename(a, b);
+    if (!r) paths_changed();
     LOG("[file] MoveFileA(%s -> %s) = %s\n", GSTR(ARG(0)), GSTR(ARG(1)), r ? strerror(errno) : "ok");
     RET(2, r == 0);
 }
@@ -899,6 +902,7 @@ W(CreateDirectoryA) {
     char host[1024];
     map_path(GSTR(ARG(0)), host, sizeof host);
     int r = mkdir(host, 0755);
+    if (!r) paths_changed();
     LOG("[file] CreateDirectoryA(%s) = %s\n", GSTR(ARG(0)), r ? strerror(errno) : "ok");
     if (r && errno == EEXIST) set_error(ERROR_ALREADY_EXISTS);
     RET(2, r == 0);
@@ -906,7 +910,9 @@ W(CreateDirectoryA) {
 W(RemoveDirectoryA) {
     char host[1024];
     map_path(GSTR(ARG(0)), host, sizeof host);
-    RET(1, rmdir(host) == 0);
+    int r = rmdir(host);
+    if (!r) paths_changed();
+    RET(1, r == 0);
 }
 
 typedef struct { char dir[1024]; char pattern[256]; DIR *d; } FindState;

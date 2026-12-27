@@ -25,7 +25,7 @@ With Python 3 and the browser build in `build_web/www`, double-click `Start.comm
 Debug: `http://localhost:8007/?autoplay&log` (host log), `&trace` (each game function once), `&d3d=1`, `&fps`, and the `?rc_*` switches below.
 
 ## Picture quality
-The renderer adds two things to the game's own picture, both on by default:
+- The browser interpolates a midpoint between 3D frames when the display consistently refreshes faster than the game. It estimates small edge movements and favors the newest picture where the two frames differ sharply. This can add one refresh of latency. Use `?rc_smooth=0` to disable it. The `?fps` counter reports game frames only.
 - A post pass at present time: FXAA plus an edge-limited sharpen, with the 640x480 picture letterboxed into the window. Turn it off with `?rc_post=0` (`RC_POST=0` natively).
 - 16x anisotropic filtering, applied only where the game itself asks for trilinear filtering, so decals such as car sponsors stay where they are. `?rc_no_aa_filter=1` lowers it to 8x.
 - Screen-space shadows (experimental, off by default): a sun button next to the camera button, or `?rc_rtshadow=1`. While they are on, the game's own shadow level is held at 0 so the two do not overlap (it is put back when they are turned off). A pass between the 3D scene and the HUD marches a short ray
@@ -114,3 +114,4 @@ The game builds its settings (driving aids, key bindings) from defaults in its c
 so `host/f1c.patches` changes those defaults at translation time (`translator/x86toc.py --patch-imm/--patch-reg`; run `tools/translate_f1c.sh`, then `build_web.sh`).
 The Difficulty presets (function `0x4adf10`) overwrite the driving aids whenever the profile loads or a level is chosen, so the Beginner and Novice presets are patched too. That is why Braking Point Assistance, Spin Recovery and Pit Lane Assistance start Off.
 The Display presets (function `0x4ae9f0`, levels 1 to 4, the last setting every option to its maximum) are applied through a jump table at `0x4af1f4`; `PROFILE_POKES` in `host/profile.f1c.h` points every level at the top one when the game starts, so the display options are at their highest whichever preset the profile holds.
+The F1 profile also holds the individual graphics settings at maximum by default. Texture Detail 3 keeps every mip level. Setting it to 4 makes the loader calculate a negative number of levels to skip. Use `?rc_maxdetail=0` to disable the per-frame overrides.

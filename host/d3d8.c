@@ -279,7 +279,7 @@ static uint32_t create_texture(uint32_t w, uint32_t h, uint32_t levels, uint32_t
 /* ------------------------------------------------------------------ IDirect3DDevice8 */
 
 W(dev_TestCooperativeLevel) { RET(1, S_OK); }
-W(dev_GetAvailableTextureMem) { RET(1, 256u << 20); }
+W(dev_GetAvailableTextureMem) { RET(1, 1024u << 20); }   /* the game picks smaller textures when this looks short */
 W(dev_ResourceManagerDiscardBytes) { RET(2, S_OK); }
 W(dev_GetDirect3D) { W32(ARG(1), dev(c)->d3d); RET(2, S_OK); }
 W(dev_GetDeviceCaps) { fill_caps(ARG(1)); RET(2, S_OK); }

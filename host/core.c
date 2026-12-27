@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -159,8 +160,56 @@ void handle_close(uint32_t h) {
 
 /* ------------------------------------------------------------------ paths */
 
+#ifdef __EMSCRIPTEN__
+/* OPFS directory enumeration crosses workers. Cache complete listings on the game thread only. */
+static unsigned path_generation;
+void paths_changed(void) { __atomic_add_fetch(&path_generation, 1, __ATOMIC_RELEASE); }
+
+static int cached_name(const char *dir, const char *name, char *out, size_t n) {
+    static struct Listing { char dir[1024], names[8192]; unsigned generation; } *cache;
+    if (!cache && !(cache = calloc(64, sizeof *cache))) return -1;
+    static unsigned next;
+    unsigned generation = __atomic_load_n(&path_generation, __ATOMIC_ACQUIRE);
+    struct Listing *list = NULL;
+    for (unsigned i = 0; i < 64; i++) {
+        if (cache[i].generation == generation && !strcmp(dir, cache[i].dir)) { list = &cache[i]; break; }
+    }
+    if (!list) {
+        DIR *d = opendir(dir);
+        if (!d) return -1;
+        list = &cache[next++ % 64];
+        list->dir[0] = 0;
+        size_t used = 0;
+        struct dirent *e;
+        errno = 0;
+        while ((e = readdir(d))) {
+            size_t len = strlen(e->d_name) + 1;
+            if (used + len >= sizeof list->names) { closedir(d); return -1; }
+            memcpy(list->names + used, e->d_name, len);
+            used += len;
+        }
+        int failed = errno;
+        closedir(d);
+        if (failed) return -1;
+        list->names[used] = 0;
+        list->generation = generation;
+        snprintf(list->dir, sizeof list->dir, "%s", dir);
+    }
+    for (const char *p = list->names; *p; p += strlen(p) + 1) {
+        if (!strcasecmp(p, name)) { snprintf(out, n, "%s", p); return 1; }
+    }
+    return 0;
+}
+#endif
+
 /* Finds `name` in directory `dir` ignoring case; writes the real name into `out`. */
 static int find_ci(const char *dir, const char *name, char *out, size_t n) {
+#ifdef __EMSCRIPTEN__
+    if (*dir && on_game_thread()) {
+        int result = cached_name(dir, name, out, n);
+        if (result >= 0) return result;
+    }
+#endif
     DIR *d = opendir(*dir ? dir : ".");
     if (!d) return 0;
     struct dirent *e;
