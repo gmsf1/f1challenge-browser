@@ -9,6 +9,7 @@
  * translated to WGSL (pshader.c). Pipelines are cached by render state; textures are RGBA8 by id. */
 #include "render.h"
 #include "render_cmd.h"
+#include "camera_motion.h"
 
 #include <math.h>
 #include <webgpu/webgpu.h>
@@ -378,7 +379,7 @@ static void post_create(void) {
  * It only knows what is on screen, so a car just outside the picture casts nothing. RC_RTSHADOW_STRENGTH (0.55), _DIST (metres, 4),
  * _THICK (metres a blocker may be deeper than the ray before it is ignored, 1.5) and _STEPS (16) tune it. */
 static const char WGSL_RTS[] =
-"struct U { p: vec4<f32>, l: vec4<f32>, q: vec4<f32>, up: vec4<f32> };\n"   /* p: m00 m11 m22 m32; l: toward the sun (view space), strength; q: dist thick steps realism */
+"struct U { p: vec4<f32>, l: vec4<f32>, q: vec4<f32>, up: vec4<f32>, prev: array<vec4<f32>,3>, fx: vec4<f32> };\n"   /* p: m00 m11 m22 m32; l: toward the sun (view space), strength; q: dist thick steps realism */
 "@group(0) @binding(0) var src: texture_2d<f32>;\n"
 "@group(0) @binding(1) var dep: texture_depth_2d;\n"
 "@group(0) @binding(2) var<uniform> u: U;\n"
@@ -434,26 +435,56 @@ static const char WGSL_RTS[] =
 "}\n"
 "fn zview(d: f32) -> f32 { return u.p.w / (d - u.p.z); }\n"
 "fn ign(p: vec2<f32>) -> f32 { return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715)))); }\n"
-/* Reconstruct nearby geometry in view space for short-range ambient occlusion. */
+"// Estimate the horizon along six spokes. Near samples catch creases and\n"
+"// distant samples broaden contact shadows without counting the same blocker twice.\n"
 "fn ambient(ip: vec2<i32>, dims: vec2<f32>, P: vec3<f32>, normal: vec3<f32>) -> f32 {\n"
-"  let radius = clamp(0.10 * u.p.y * dims.y / P.z, 2.0, 20.0);\n"
+"  let radius = clamp(0.16 * u.p.y * dims.y / P.z, 3.0, 32.0);\n"
+"  let pixel = vec2<f32>(2.0, -2.0) / (dims * u.p.xy);\n"
+"  var dir = vec2<f32>(0.965926,0.258819);\n"
 "  var sum = 0.0;\n"
-"  var dir = vec2<f32>(1.0, 0.0);\n"
-"  for (var j = 0; j < 12; j++) {\n"
-"    let r = radius * (0.12 + 0.08 * f32(j));\n"
-"    let xy = clamp(ip + vec2<i32>(round(dir * r)), vec2<i32>(0), vec2<i32>(dims)-1);\n"
-"    let z = zview(textureLoad(dep, xy, 0));\n"
-"    let offset = vec2<f32>(xy-ip) * vec2<f32>(2.0, -2.0) / (dims * u.p.xy);\n"
-"    let v = vec3<f32>((P.xy / P.z + offset) * z, z) - P;\n"
-"    let d2 = dot(v,v);\n"
-"    let facing = (dot(normal,v) - 0.003) * inverseSqrt(d2 + 0.00001);\n"
-/* A nearby silhouette can be metres from the surface behind it. Limit occlusion to the sample footprint. */
-"    let span = max(0.002, length(offset) * P.z);\n"
-"    let weight = 1.0 - smoothstep(span, 2.5 * span, abs(v.z));\n"
-"    sum += weight * max(facing - 0.10, 0.0) * max(1.0 - d2 * 6.25, 0.0);\n"
-"    dir = mat2x2<f32>(-0.7374, 0.6755, -0.6755, -0.7374) * dir;\n"
+"  for (var i = 0; i < 6; i++) {\n"
+"    var horizon = 0.0;\n"
+"    for (var j = 0; j < 2; j++) {\n"
+"      let r = select(max(1.5, radius*0.20),radius,j==1);\n"
+"      let xy = clamp(ip + vec2<i32>(round(dir * r)), vec2<i32>(0), vec2<i32>(dims)-1);\n"
+"      let z = zview(textureLoad(dep,xy,0));\n"
+"      let offset = vec2<f32>(xy-ip) * pixel;\n"
+"      let v = vec3<f32>((P.xy/P.z + offset)*z, z) - P;\n"
+"      let d2 = dot(v,v);\n"
+"      let span = max(0.002,length(offset)*P.z);\n"
+"      let continuity = 1.0 - smoothstep(span, 2.3*span, abs(v.z));\n"
+"      let elevation = (dot(normal,v) - 0.0015)*inverseSqrt(d2 + 1e-6);\n"
+"      let falloff = max(0.0,1.0-d2*5.0);\n"
+"      horizon = max(horizon, (elevation-0.09)*continuity*falloff);\n"
+"    }\n"
+"    sum += horizon;\n"
+"    dir = mat2x2<f32>(0.5,0.8660254,-0.8660254,0.5) * dir;\n"
 "  }\n"
-"  return 1.0 - min(0.38, sum * 0.14);\n"
+"  return 1.0 - min(0.36, sum * 0.18 * u.fx.y);\n"
+"}\n"
+"\n"
+"// Derive velocity by reprojecting the surface. Only sample this frame's\n"
+"// unshaded color, rejecting taps across depth boundaries to prevent trails.\n"
+"fn motion(ip: vec2<i32>, dims: vec2<f32>, P: vec3<f32>, color: vec3<f32>) -> vec3<f32> {\n"
+"  let p = vec4<f32>(P,1.0);\n"
+"  let old = vec3<f32>(dot(u.prev[0],p),dot(u.prev[1],p),dot(u.prev[2],p));\n"
+"  if (old.z < 0.1) { return color; }\n"
+"  let delta = (old.xy/old.z - P.xy/P.z) * u.p.xy * dims * vec2<f32>(0.5,-0.5);\n"
+"  let trail = delta * u.fx.x * smoothstep(2.5,5.0,P.z);\n"
+"  let speed = length(trail);\n"
+"  if (speed < 1.0) { return color; }\n"
+"  let step = trail * min(1.0,0.009*dims.y/speed) * 0.25;\n"
+"  var rgb = color;\n"
+"  var total = 1.0;\n"
+"  for (var i = -2; i <= 2; i++) {\n"
+"    if (i == 0) { continue; }\n"
+"    let xy = clamp(ip + vec2<i32>(round(step*f32(i))),vec2<i32>(0),vec2<i32>(dims)-1);\n"
+"    let dz = abs(zview(textureLoad(dep,xy,0))-P.z);\n"
+"    let weight = (1.0-smoothstep(0.012,0.045,dz/P.z)) * (1.0-0.18*f32(abs(i)));\n"
+"    rgb += textureLoad(src,xy,0).rgb * weight;\n"
+"    total += weight;\n"
+"  }\n"
+"  return mix(color,rgb/total,smoothstep(1.0,3.0,speed));\n"
 "}\n"
 /* The D3D8 scene has no roughness buffer. Use a conservative clear coat on nearby bright or saturated surfaces. */
 "fn coat(c: vec3<f32>, P: vec3<f32>, N: vec3<f32>, dims: vec2<f32>) -> vec3<f32> {\n"
@@ -532,13 +563,14 @@ static const char WGSL_RTS[] =
 "  }\n"
 "  var rgb = col.rgb;\n"
 "  if (u.q.w > 0.0) {\n"
-"    rgb = detail(ip,dims,rgb,z);\n"
+"    if (u.fx.x > 0.0 && z > 2.5) { rgb = motion(ip,dims,P,rgb); }\n"
+"    rgb += detail(ip,dims,col.rgb,z) - col.rgb;\n"
 "    if (z < 12.0) { rgb = coat(rgb,P,N,dims); }\n"
 "  }\n"
 "  rgb *= 1.0 - u.l.w * occ;\n"
 "  if (u.q.w > 0.0) {\n"
 "    if (u.up.w > 0.0 && abs(z-u.up.w) < 16.0) { rgb *= carLight(P,N); }\n"
-"    if (z < 35.0) { rgb *= mix(ambient(ip, dims, P, N), 1.0, smoothstep(18.0, 35.0, z)); }\n"
+"    if (u.fx.y > 0.0 && z < 35.0) { rgb *= mix(ambient(ip, dims, P, N), 1.0, smoothstep(18.0, 35.0, z)); }\n"
 "    let haze = 0.34 * (1.0 - exp(-max(z - 8.0, 0.0) * 0.009));\n"
 "    rgb = mix(grade(rgb), vec3<f32>(0.71, 0.77, 0.81), haze);\n"
 "  }\n"
@@ -550,6 +582,10 @@ static WGPUBindGroup g_rts_bg;
 static WGPUTexture g_rts_tmp;
 static WGPUTextureView g_rts_tmp_view;
 static WGPUBuffer g_rts_ubuf;
+typedef float SceneUniforms[32];   /* p, l, q, up, three previous-view rows, effects */
+static CameraMotion g_camera;
+static float g_motion, g_ao;
+static int g_have_camera;
 static float g_rts_strength = 0.55f, g_rts_dist = 4.f, g_rts_thick = 1.5f, g_rts_steps = 16.f;
 
 static WGPUTextureView g_rts_dv;   /* the depth view the bind group points at */
@@ -605,7 +641,7 @@ static void car_create(WGPUShaderModule mod) {
     pd.depthStencil = &ds;
     g_car_pipe = wgpuDeviceCreateRenderPipeline(g_dev, &pd);
     WGPUBindGroupEntry be = WGPU_BIND_GROUP_ENTRY_INIT;
-    be.binding = 2; be.buffer = g_rts_ubuf; be.size = 64;
+    be.binding = 2; be.buffer = g_rts_ubuf; be.size = sizeof(SceneUniforms);
     WGPUBindGroupDescriptor bg = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bg.layout = wgpuRenderPipelineGetBindGroupLayout(g_car_pipe, 0);
     bg.entryCount = 1; bg.entries = &be;
@@ -644,7 +680,7 @@ static void rts_bind(WGPUTextureView dv) {
     WGPUBindGroupEntry be[5] = { WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT };
     be[0].binding = 0; be[0].textureView = g_rts_tmp_view;
     be[1].binding = 1; be[1].textureView = dv;
-    be[2].binding = 2; be[2].buffer = g_rts_ubuf; be[2].size = 64;
+    be[2].binding = 2; be[2].buffer = g_rts_ubuf; be[2].size = sizeof(SceneUniforms);
     be[3].binding = 3; be[3].textureView = g_car_map;
     be[4].binding = 4; be[4].sampler = g_car_pcf;
     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
@@ -663,6 +699,7 @@ static void rts_forget(WGPUTexture t) {   /* a depth surface is being destroyed 
 }
 
 static void rts_rebind(void) {   /* the back buffer and depth buffer were (re)created */
+    g_camera.time = 0;
     if (!g_rts_bgl) return;
     if (g_rts_tmp) { release_view(g_rts_tmp_view); wgpuTextureRelease(g_rts_tmp); }
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -677,6 +714,8 @@ static void rts_rebind(void) {   /* the back buffer and depth buffer were (re)cr
 static float envf(const char *name, float def) { const char *e = getenv(name); return e && *e ? (float)atof(e) : def; }
 
 static void rts_create(void) {
+    g_motion = fminf(2.f, fmaxf(0.f, envf("RC_MOTION", 1.f)));
+    g_ao = fminf(2.f, fmaxf(0.f, envf("RC_AO", 1.f)));
     g_rts_strength = envf("RC_RTSHADOW_STRENGTH", g_rts_strength); g_rts_dist = envf("RC_RTSHADOW_DIST", g_rts_dist);
     g_rts_thick = envf("RC_RTSHADOW_THICK", g_rts_thick); g_rts_steps = envf("RC_RTSHADOW_STEPS", g_rts_steps);
     WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
@@ -700,7 +739,7 @@ static void rts_create(void) {
     pld.bindGroupLayoutCount = 1; pld.bindGroupLayouts = &g_rts_bgl;
     WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(g_dev, &pld);
     WGPUBufferDescriptor ubd = WGPU_BUFFER_DESCRIPTOR_INIT;
-    ubd.size = 64; ubd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+    ubd.size = sizeof(SceneUniforms); ubd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
     g_rts_ubuf = wgpuDeviceCreateBuffer(g_dev, &ubd);
     WGPUColorTargetState ct = WGPU_COLOR_TARGET_STATE_INIT;
     ct.format = g_surf_fmt;
@@ -1574,10 +1613,15 @@ static void exec_shadow(const CmdShadow *c) {
     float lv[3] = { L[0] * V[0] + L[1] * V[4] + L[2] * V[8], L[0] * V[1] + L[1] * V[5] + L[2] * V[9], L[0] * V[2] + L[1] * V[6] + L[2] * V[10] };
     float len = sqrtf(lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2]);
     if (len < 1e-6f) return;
-    float u[16] = { c->proj[0], c->proj[5], c->proj[10], c->proj[14],
+    SceneUniforms u = { c->proj[0], c->proj[5], c->proj[10], c->proj[14],
                     lv[0] / len, lv[1] / len, lv[2] / len, g_rts_strength,
                     g_rts_dist, g_rts_thick, c->shadows ? g_rts_steps : 0.f, (float)c->realism,
                     V[4], V[5], V[6], c->nindices ? c->focus : 0.f };
+    if (c->realism && g_motion > 0) {
+        u[28] = g_motion * camera_motion(&g_camera, V, c->proj, host_seconds(), u+16);
+        g_have_camera = 1;
+    }
+    u[29] = g_ao;
     wgpuQueueWriteBuffer(g_queue, g_rts_ubuf, 0, u, sizeof u);
     if (c->nindices) car_depth(c);
     WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -1599,6 +1643,8 @@ static void exec_shadow(const CmdShadow *c) {
 static void present_surface(int midpoint);
 
 static void exec_present(const CmdPresent *c) {
+    if (!g_have_camera) g_camera.time = 0;   /* menu or effects switched off */
+    g_have_camera = 0;
     begin_frame();
     use_backbuffer();
     if (!g_pass && !g_enc) begin_pass(1, 0, 1.f, 0);   /* nothing drawn: present black */
