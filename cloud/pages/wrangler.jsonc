@@ -1,0 +1,6 @@
+{
+  "name": "f1challenge",
+  "compatibility_date": "2026-10-06",
+  "pages_build_output_dir": "../site/public",
+  "services": [{ "binding": "LAN_RELAY", "service": "f1challenge-relay" }]
+}

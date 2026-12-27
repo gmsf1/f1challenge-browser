@@ -18,8 +18,10 @@
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const OPFS_DIR = 'rcgame';
-// The hosted demo's LAN relay (cloud/relay) sits beside the site: f1challenge.<sub>.workers.dev -> f1challenge-relay.<sub>.workers.dev
-const PUBLIC_RELAY = /^f1challenge\./.test(location.hostname) ? 'wss://' + location.hostname.replace(/^f1challenge\./, 'f1challenge-relay.') : '';
+const WORKERS_RELAY = /^f1challenge\..+\.workers\.dev$/.test(location.hostname)
+  ? 'wss://' + location.hostname.replace(/^f1challenge\./, 'f1challenge-relay.') : '';
+const PUBLIC_RELAY = location.hostname.endsWith('.pages.dev') ? `wss://${location.host}/relay` : WORKERS_RELAY;
+const LOCAL_DEV = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(location.hostname);
 const MARKER = '.installed.json';   // { version } once every file is copied
 const NETPLAY_BASE = new URL(params.get('netplay') || './', location.href).href.replace(/\/?$/, '/');
 const status = (t) => { $('status').textContent = t; };
@@ -73,7 +75,7 @@ async function fetchGameManifest() {
 }
 
 // The owner's private copy of the game (cloud/upload_game.py -> R2, served by cloud/relay behind a token).
-const GAME_API = PUBLIC_RELAY.replace(/^ws/, 'http') + '/game/';
+const GAME_API = WORKERS_RELAY ? WORKERS_RELAY.replace(/^ws/, 'http') + '/game/' : '';
 async function fetchBucketManifest(token) {
   const headers = { Authorization: 'Bearer ' + token };
   const r = await fetch(GAME_API + 'manifest.json', { headers });
@@ -353,11 +355,14 @@ async function lanConnect(base, room) {
   const ws = new WebSocket(base.replace(/\/$/, '') + '/' + encodeURIComponent(room));
   ws.binaryType = 'arraybuffer';
   const lan = { ws, id: 0, queue: [], M: null };
+  const connectionError = () => new Error('Could not connect to the LAN relay at ' + base);
+  let timeout;
   const hello = new Promise((ok, fail) => {
-    ws.onerror = () => fail(new Error('could not reach the LAN relay at ' + base));
+    timeout = setTimeout(() => fail(connectionError()), 10000);
+    ws.onerror = ws.onclose = () => fail(connectionError());
     ws.onmessage = (e) => {
       const f = new Uint8Array(e.data);
-      if (!lan.id && f[0] === 0) { lan.id = f[1]; ok(); return; }
+      if (!lan.id && f.length === 10 && f[0] === 0 && f[1] >= 1 && f[1] <= 16) { lan.id = f[1]; ok(); return; }
       lan.deliver(f);
     };
   });
@@ -369,7 +374,9 @@ async function lanConnect(base, room) {
     lan.M._lan_free(p);
   };
   lan.attach = (M) => { lan.M = M; M.lanSend = (b) => { if (ws.readyState === 1) ws.send(b); }; lan.queue.splice(0).forEach(lan.deliver); };
-  await hello;
+  try { await hello; }
+  catch (error) { ws.close(); throw error; }
+  finally { clearTimeout(timeout); }
   return lan;
 }
 
@@ -381,8 +388,7 @@ async function run(session) {
   if (params0.get('playername')) await setPlayerName(params0.get('playername'));
   let lan = null;
   if (params0.get('lan')) {
-    try { lan = await lanConnect(params0.get('lan'), params0.get('room') || 'lobby'); status('LAN: you are player ' + lan.id); }
-    catch (e) { status(String(e.message || e)); return; }
+    lan = await lanConnect(params0.get('lan'), params0.get('room') || 'lobby');
   }
   sizeCanvas();
   const script = document.createElement('script');
@@ -476,7 +482,7 @@ async function boot() {
   $('play').onclick = () => run().catch(fail);
   $('go-online').onclick = () => {   // the game's own multiplayer over the virtual LAN
     try { $('lan-room').value = localStorage.getItem('rc-lan-room') || ''; $('lan-url').value = localStorage.getItem('rc-lan-url') || ''; $('lan-name').value = localStorage.getItem('rc-lan-name') || ''; } catch { /* storage blocked */ }
-    if (!$('lan-url').value) $('lan-url').value = /^(localhost|127\.|\[::1\]|)$/.test(location.hostname) ? 'ws://localhost:8765' : (PUBLIC_RELAY || 'ws://localhost:8765');
+    if (!$('lan-url').value) $('lan-url').value = PUBLIC_RELAY || 'ws://localhost:8765';
     show('lan');
     $('lan-room').focus();
   };
@@ -498,6 +504,7 @@ async function boot() {
     $('help').classList.remove('hidden');
   };
 
+  $('bucket').classList.toggle('hidden', !GAME_API);
   $('bucket').onclick = async () => {
     let token = '';
     try { token = localStorage.getItem('rc-game-token') || ''; } catch { /* storage blocked */ }
@@ -517,7 +524,7 @@ async function boot() {
   };
   $('reset').onclick = (e) => { e.preventDefault(); show('loading'); showPicker('Choose your F1 Challenge 99-02 folder.'); };
   // dev server with a game folder: load it automatically, and again whenever its files change
-  const served = await fetchGameManifest();
+  const served = LOCAL_DEV ? await fetchGameManifest() : null;
   if (served) {
     const have = await readMarker();
     const want = await sigOf(served.filter((e) => e.dest && !SKIP.test(e.dest)));
@@ -571,6 +578,15 @@ function setupFullscreen() {
     $('fs').title = active() ? 'Exit fullscreen (Alt+Enter or Esc)' : 'Fullscreen (Alt+Enter)';
   };
   document.addEventListener('fullscreenchange', sync);
+  // fullscreen needs a user gesture: the first click or key once the game is running enters it (?fullscreen=0 turns that off)
+  if (params.get('fullscreen') !== '0') {
+    const auto = (e) => {
+      if ($('panel').classList.contains('hidden') === false || (e.type === 'keydown' && e.code === 'Escape')) return;
+      window.removeEventListener('pointerdown', auto, true); window.removeEventListener('keydown', auto, true);
+      if (!active()) toggle();
+    };
+    window.addEventListener('pointerdown', auto, true); window.addEventListener('keydown', auto, true);
+  }
   document.addEventListener('webkitfullscreenchange', sync);
   // the button shows while the mouse moves over the stage and fades after a few still seconds
   let idle;

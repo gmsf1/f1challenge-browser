@@ -18,6 +18,10 @@ You need a *readable* exe (the retail one is SafeDisc-encrypted; this project do
 (extract it over the install; keep the corrected `Config.ini`: `CIRCUITS\`, `AUDIO\VEHICLE\`, `REPLAYS\`,
 `VIDEOGUID=D7B71E3E-4212-11CF-077A-9A2106C2CB35`). Menus: click ✓ on Test Day, pick a circuit, ✓ again, then the drive flag.
 
+## Run locally
+
+With Python 3 and the browser build in `build_web/www`, double-click `Start.command` on macOS or run `./start.sh` on Linux. The script opens the launcher at `http://localhost:8007/`. Use **Choose game folder** on the first visit. Press Ctrl+C in the terminal to stop the server.
+
 Debug: `http://localhost:8007/?autoplay&log` (host log), `&trace` (each game function once), `&d3d=1`, `&fps`, and the `?rc_*` switches below.
 
 ## Picture quality
@@ -60,6 +64,10 @@ reply, because a host in a background tab responds too slowly for the searching 
 together over the relay has not been tested yet.
 
 ## Hosted demo
+[Play on Cloudflare Pages](https://f1challenge.pages.dev/). Choose your local game folder, then select **Play LAN Multiplayer** and enter the same room name on both browsers. Pages forwards the WebSocket to the existing relay through a service binding.
+
+Deploy the Pages build with `PROFILE=host/profile.f1c.h ./build_web.sh`, then `./cloud/prepare.sh`, then `../site/node_modules/.bin/wrangler pages deploy --branch main --force` from `cloud/pages`. The Pages project needs a Worker named `f1challenge-relay` in the same Cloudflare account.
+
 The page and the wasm build run as a static site on Cloudflare Workers (`cloud/site`, served at `https://f1challenge.<your-subdomain>.workers.dev`). Visitors pick their own game folder, which
 is copied into their browser's private storage and never uploaded. The Multiplayer screen defaults to the hosted relay, a Worker with one Durable Object per room.
 

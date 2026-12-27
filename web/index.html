@@ -126,8 +126,9 @@
   #fs, #cam, #shd { position: absolute; right: 12px; bottom: 12px; z-index: 2; width: 40px; height: 40px; display: grid; place-items: center;
     padding: 0; border: 1px solid rgba(255, 255, 255, .18); border-radius: 10px; background: rgba(0, 0, 0, .55); color: #fff;
     backdrop-filter: blur(4px); opacity: 0; transition: opacity .25s ease; }
-  #cam { left: calc(50% - 46px); right: auto; }
-  #shd { left: calc(50% + 6px); right: auto; }
+  #cam { left: calc(50% - 72px); right: auto; }
+  #shd { left: calc(50% - 20px); right: auto; }
+  #fs { left: calc(50% + 32px); right: auto; }
   #cam, #shd, #fs { pointer-events: none; }
   #stage.awake #cam, #stage.awake #shd, #stage.awake #fs { pointer-events: auto; }
   #shd.on { background: rgba(230, 40, 30, .75); border-color: rgba(255, 255, 255, .5); }

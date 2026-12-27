@@ -17,6 +17,7 @@ import http.server
 import json
 import os
 import urllib.parse
+import webbrowser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(os.path.dirname(HERE), "build_web", "www")
@@ -62,11 +63,15 @@ def main():
     ap.add_argument("--port", type=int, default=8007)
     ap.add_argument("--game", default=os.path.join(ROOT, "work", "run_web"),
                     help="game folder to serve at /game/ so the page loads it without a picker (default: work/run_web if present)")
+    ap.add_argument("--open", action="store_true", help="open the launcher in the default browser")
     a = ap.parse_args()
     global GAME
     GAME = a.game if os.path.isdir(a.game) else None
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"http://localhost:{a.port}/")
+    url = f"http://localhost:{srv.server_port}/"
+    print(url, flush=True)
+    if a.open:
+        webbrowser.open(url)
     srv.serve_forever()
 
 
