@@ -7,4 +7,7 @@ if [ ! -s build_web/www/recomp.js ] || [ ! -s build_web/www/recomp.wasm ]; then
     exit 1
 fi
 
+if [ -d work/remastered/SeasonData/Vehicles ]; then
+    exec python3 web/serve.py --game work/remastered --port 8009 --open
+fi
 exec python3 web/serve.py --game '' --open

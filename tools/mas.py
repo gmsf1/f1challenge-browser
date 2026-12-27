@@ -47,20 +47,24 @@ def main():
         for e in ents:
             open(os.path.join(a.out, e["name"]), "wb").write(blob(d, base, e))
     else:
-        d, base, ents = read(a.like)
-        head = bytearray(d[:0x18 + len(ents) * 0x100])
-        body = bytearray()
-        for i, e in enumerate(ents):
-            path = os.path.join(a.dir, e["name"])
-            raw = open(path, "rb").read()
-            z = zlib.compress(raw, 9)
-            o = 0x18 + i * 0x100
-            struct.pack_into("<4I", head, o, e["kind"], len(body), len(raw), len(z))   # keep the id field as it was
-            body += z
-        # header field 0x14: the total of the stored sizes (plus a fixed amount in some files): keep the original's difference
-        delta = struct.unpack_from("<I", d, 0x14)[0] - sum(e["stored"] for e in ents)
-        struct.pack_into("<I", head, 0x14, len(body) + delta)
-        open(a.mas, "wb").write(bytes(head) + bytes(body))
+        data = pack(a.like, lambda name: open(os.path.join(a.dir, name), "rb").read())
+        open(a.mas, "wb").write(data)
+
+
+def pack(original, get_file):
+    d, base, ents = read(original)
+    head = bytearray(d[:0x18 + len(ents) * 0x100])
+    body = bytearray()
+    for i, e in enumerate(ents):
+        raw = get_file(e["name"])
+        z = zlib.compress(raw, 9)
+        o = 0x18 + i * 0x100
+        struct.pack_into("<4I", head, o, e["kind"], len(body), len(raw), len(z))   # keep the id field as it was
+        body += z
+    # header field 0x14: the total of the stored sizes (plus a fixed amount in some files): keep the original's difference
+    delta = struct.unpack_from("<I", d, 0x14)[0] - sum(e["stored"] for e in ents)
+    struct.pack_into("<I", head, 0x14, len(body) + delta)
+    return head + body
 
 
 if __name__ == "__main__":

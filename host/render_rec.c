@@ -7,6 +7,7 @@
 #include "win32.h"
 #include "render.h"
 #include "render_cmd.h"
+#include "car_shadow.h"
 #include "vshader.h"
 
 #include <math.h>
@@ -125,14 +126,16 @@ static int want_screenshot(uint32_t frame) {
 /* ------------------------------------------------------------------ render target tracking */
 
 static CmdTarget g_last_target;   /* zero: back buffer, not yet sent */
+static CmdTarget g_scene_target;
 
 /* ------------------------------------------------------------------ screen-space shadows (see CmdShadow)
  * The game draws the world with a few perspective projections (the cars and the cockpit have their own); the one most depth-writing draws used
  * is the scene camera. The shadow pass is sent before the first pre-transformed (2D) draw that follows the scene, so the HUD is not shaded. */
 static struct { float view[16], proj[16], light[4]; uint32_t n; } g_pj[4];
 static int g_npj, g_shadow_sent;
+static CarShadow *g_car;
 
-volatile int g_rtshadow = -1;   /* -1: not read yet (RC_RTSHADOW); the page's shadow button sets it */
+volatile int g_rtshadow = -1;   /* -1: not read yet (RC_RTSHADOW); disabled in the browser */
 static int g_realism;
 static int realism_on(void) { return __atomic_load_n(&g_realism, __ATOMIC_RELAXED); }
 static int rtshadow_on(void) {
@@ -151,14 +154,18 @@ static void scene_note(const DevState *st) {
     int f = -1;
     for (int i = 0; i < g_npj; i++) if (g_pj[i].proj[10] == p[10] && g_pj[i].proj[14] == p[14] && g_pj[i].proj[0] == p[0]) f = i;
     if (f < 0) {
-        f = g_npj < 4 ? g_npj++ : 0;
-        for (int i = 0; i < g_npj; i++) if (g_pj[i].n < g_pj[f].n) f = i;
+        if (g_npj < 4) f = g_npj++;
+        else {
+            f = 0;
+            for (int i = 1; i < g_npj; i++) if (g_pj[i].n < g_pj[f].n) f = i;
+        }
         g_pj[f].n = 0;
+        g_pj[f].light[3] = 0.f;
         memcpy(g_pj[f].proj, p, sizeof g_pj[f].proj);
     }
     g_pj[f].n++;
     memcpy(g_pj[f].view, st->transform[2], sizeof g_pj[f].view);
-    memset(g_pj[f].light, 0, sizeof g_pj[f].light);
+
     for (int i = 0; i < 8; i++) {
         const uint32_t *lt = (const uint32_t *)st->light[i];
         if (st->light_enabled[i] && lt[0] == 3 /* D3DLIGHT_DIRECTIONAL */) {
@@ -175,7 +182,15 @@ static void shadow_before_2d(void) {
     for (int i = 1; i < g_npj; i++) if (g_pj[i].n > g_pj[b].n) b = i;
     if (g_pj[b].n < 50) return;   /* menus and the pit-garage preview draw a few dozen */
     g_shadow_sent = 1;
-    CmdShadow *c = cmd_alloc(CMD_SHADOW, sizeof *c);
+    size_t vb = g_car ? g_car->nv * sizeof *g_car->pos : 0;
+    size_t ib = g_car ? g_car->ni * sizeof *g_car->idx : 0;
+    CmdShadow *c = cmd_alloc(CMD_SHADOW, sizeof *c + vb + ib);
+    if (ib) {
+        c->nverts = g_car->nv; c->nindices = g_car->ni;
+        c->focus = fmaxf(4.f, g_car->nearest + 2.f);
+        memcpy(c + 1, g_car->pos, vb);
+        memcpy((uint8_t *)(c + 1) + vb, g_car->idx, ib);
+    }
     c->shadows = rtshadow_on();
     c->realism = realism_on();
     memcpy(c->view, g_pj[b].view, sizeof c->view); memcpy(c->proj, g_pj[b].proj, sizeof c->proj); memcpy(c->light, g_pj[b].light, sizeof c->light);
@@ -183,6 +198,12 @@ static void shadow_before_2d(void) {
 }
 static int g_target_sent;
 static uint32_t g_tgt_lw, g_tgt_lh;
+
+static void send_target(const CmdTarget *t) {
+    CmdTarget *c = cmd_alloc(CMD_TARGET, sizeof *c);
+    memcpy(&c->color_id, &t->color_id, sizeof *t - sizeof t->h);
+    cmd_end();
+}
 
 static void select_target(Device *d) {
     const DevState *st = &d->st;
@@ -198,9 +219,8 @@ static void select_target(Device *d) {
     if (g_snap_detail)
         fprintf(stderr, "[target] color %u (%ux%u, logical %ux%u) depth %u\n", t.color_id, t.color_w, t.color_h, t.lw, t.lh,
                 t.depth_id);
-    CmdTarget *c = cmd_alloc(CMD_TARGET, sizeof *c);
-    memcpy(&c->color_id, &t.color_id, sizeof t - sizeof t.h);
-    cmd_end();
+    if (!t.color_id) g_scene_target = t;
+    send_target(&t);
     g_last_target = t;
     g_target_sent = 1;
 }
@@ -419,9 +439,14 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
     case 4: topo = TOPO_TRIANGLES; for (uint32_t i = 0; i < 3 * prim_count; i++) idx[n++] = IDX(i); break;
     case 5: topo = TOPO_TRIANGLES;
         for (uint32_t i = 0; i < prim_count; i++) {
-            if (i & 1) { idx[n++] = IDX(i + 1); idx[n++] = IDX(i); idx[n++] = IDX(i + 2); }
-            else { idx[n++] = IDX(i); idx[n++] = IDX(i + 1); idx[n++] = IDX(i + 2); }
+            uint32_t a = IDX(i), b = IDX(i + 1), c = IDX(i + 2);
+            /* Skip strip connectors before copying indices into either render pass. */
+            if (a == b || b == c || c == a) continue;
+            idx[n++] = i & 1 ? b : a;
+            idx[n++] = i & 1 ? a : b;
+            idx[n++] = c;
         }
+        if (!n) { free(idx); return; }
         break;
     case 6: topo = TOPO_TRIANGLES;
         for (uint32_t i = 0; i < prim_count; i++) { idx[n++] = IDX(0); idx[n++] = IDX(i + 1); idx[n++] = IDX(i + 2); }
@@ -436,7 +461,11 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
         if (t && t->type == RT_TEXTURE && !(t->usage & 1)) sync_texture(d, t);
     }
 
-    if ((rtshadow_on() || realism_on()) && L.pos_type == 0x4 && !g_last_target.color_id) shadow_before_2d();
+    /* Garage preview renders into only part of the menu and leaves stale depth elsewhere. */
+    int main_view = !g_last_target.color_id && !st->viewport.x && !st->viewport.y &&
+                    (!st->viewport.w || st->viewport.w == g_tgt_lw) &&
+                    (!st->viewport.h || st->viewport.h == g_tgt_lh);
+    if ((rtshadow_on() || realism_on()) && L.pos_type == 0x4 && main_view) shadow_before_2d();
     /* Keep shared vertices on indexed meshes. Sparse ranges still use a flat list. */
     uint32_t lo = UINT32_MAX, hi = 0;
     for (uint32_t i = 0; i < n; i++) { if (idx[i] < lo) lo = idx[i]; if (idx[i] > hi) hi = idx[i]; }
@@ -498,6 +527,12 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
         float wv[16];
         mat_mul(st->transform[256], st->transform[2], wv);    /* WORLD * VIEW */
         mat_mul(wv, st->transform[3], u->mvp);                /* * PROJECTION */
+        if (realism_on() && !rtshadow_on() && !g_shadow_sent && main_view &&
+            topo == TOPO_TRIANGLES && st->rs[7] && st->rs[14] && st->depth_stencil &&
+            fabsf(st->transform[3][11] - 1.f) < 1e-3f) {
+            if (!g_car) g_car = calloc(1, sizeof *g_car);
+            if (g_car) car_shadow_add(g_car, wv, c);
+        }
     }
     u->vp[0] = (float)st->viewport.x; u->vp[1] = (float)st->viewport.y;
     u->vp[2] = (float)(st->viewport.w ? st->viewport.w : g_tgt_lw);
@@ -539,7 +574,7 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
        2 is "cull front" and 3 "cull back": pipeline_for() maps the values as they are */
     { static int nocull = -1; if (nocull < 0) nocull = getenv("RC_NO_CULL") != NULL; if (nocull) k.cull = 1; }   /* debug: show culled faces */
     c->key = k;
-    if ((rtshadow_on() || realism_on()) && k.zen && k.zwrite && L.pos_type != 0x4 && !g_last_target.color_id) scene_note(st);
+    if ((rtshadow_on() || realism_on()) && k.zen && k.zwrite && L.pos_type != 0x4 && main_view) scene_note(st);
     c->vp[0] = (float)st->viewport.x; c->vp[1] = (float)st->viewport.y;
     c->vp[2] = (float)(st->viewport.w ? st->viewport.w : g_tgt_lw);
     c->vp[3] = (float)(st->viewport.h ? st->viewport.h : g_tgt_lh);
@@ -561,6 +596,11 @@ static int rec_init(Device *d) {
 }
 
 static void rec_present_impl(Device *d) {
+    /* Without a HUD the frame can end on a mirror texture. Restore the main depth target. */
+    if (!g_shadow_sent && g_npj && (realism_on() || rtshadow_on())) {
+        if (g_last_target.color_id) send_target(&g_scene_target);
+        shadow_before_2d();
+    }
 #ifdef PROFILE_MAX_DETAIL
     {
         static const struct { uint32_t addr, val; } md[] = PROFILE_MAX_DETAIL;
@@ -570,16 +610,17 @@ static void rec_present_impl(Device *d) {
     }
 #endif
 #ifdef PROFILE_GAME_SHADOWS
-    {   /* the game's own shadows would double the screen-space ones: hold its shadow level at 0 while they are on, put it back after */
+    {   /* Hold the stock shadow level at zero during either replacement pass. */
         static int held; static uint32_t saved;
         uint32_t *lvl = (uint32_t *)HP(PROFILE_GAME_SHADOWS);
-        if (rtshadow_on()) { if (!held) { saved = *lvl; held = 1; LOG("[shadows] the game's own shadow level was %u: held at 0 while the screen-space shadows are on\n", saved); } *lvl = 0; }
+        if (rtshadow_on() || realism_on()) { if (!held) { saved = *lvl; held = 1; LOG("[shadows] the game's own shadow level was %u: held at 0 while replacement shadows are on\n", saved); } *lvl = 0; }
         else if (held) { *lvl = saved; held = 0; }
     }
 #endif
     CmdPresent *c = cmd_alloc(CMD_PRESENT, sizeof *c);
     c->frame = d->frame;
     g_npj = 0; g_shadow_sent = 0;
+    if (g_car) g_car->nv = g_car->ni = 0;
     c->screenshot = (uint32_t)want_screenshot(d->frame);
     cmd_end();
     cmd_flush(1);

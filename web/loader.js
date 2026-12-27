@@ -426,7 +426,7 @@ async function run(session) {
     button.onclick = () => { enabled = !enabled; update(); canvas.focus(); };
     update();
   }
-  effectButton($('shd'), /^(1|true|on)$/i.test(params.get('rc_rtshadow') || ''), M._rc_rtshadow);
+  M._rc_rtshadow(0);
   if (LOCAL_DEV) effectButton($('fx'), params.get('rc_realism') !== '0', M._rc_realism);
   M._rc_gpu_init(canvas.width, canvas.height);
   new ResizeObserver(() => { sizeCanvas(); M._rc_set_canvas_size(canvas.width, canvas.height); }).observe(canvas);

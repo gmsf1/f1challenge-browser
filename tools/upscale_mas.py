@@ -102,7 +102,7 @@ def run_model(indir, outdir, a):
 
 def scale_for(img, a):
     """The scale this texture gets: --scale, or 1 when that would make it larger than --max-out pixels (the game holds every texture
-    in memory, and a grid of upscaled 1024x1024 liveries does not fit; at scale 1 the model still cleans the texture up)."""
+    in memory, so large texture sets need a budget; at scale 1 the model still cleans the texture up)."""
     return a.scale if img.width * img.height * a.scale ** 2 <= a.max_out else 1
 
 
@@ -132,6 +132,15 @@ def process(path, a):
     orig = path + ".orig"
     if not os.path.exists(orig):
         shutil.copy2(path, orig)
+    files, count = enhance(orig, a)
+    data = M.pack(orig, files.__getitem__)
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as tmp:
+        tmp.write(data)
+    os.replace(tmp.name, path)
+    return count
+
+
+def enhance(orig, a):
     d, base, ents = M.read(orig)
     os.makedirs(a.cache, exist_ok=True)
     h = lambda raw, sc, extra="": hashlib.sha1(raw + f"|{a.model}|{sc}|{a.method}|{TAG}|{extra}".encode()).hexdigest()
@@ -198,17 +207,10 @@ def process(path, a):
             up.paste(KEY, mask=Image.fromarray((j["km"] * 255).astype(np.uint8)).resize((w * sc, hh * sc), Image.NEAREST))
         files[j["name"]] = encode(up, j["kind"])
         open(os.path.join(a.cache, j["k"] + "." + j["kind"]), "wb").write(files[j["name"]])
-    with tempfile.TemporaryDirectory() as t:
-        for name, raw in files.items():
-            open(os.path.join(t, name), "wb").write(raw)
-        tmp = os.path.join(os.path.dirname(t), "new-%d.mas" % os.getpid())
-        sys.argv = ["mas", "pack", t, tmp, "--like", orig]
-        M.main()
-        shutil.move(tmp, path)
-    return len(jobs)
+    return files, len(jobs)
 
 
-def main():
+def options(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("mas", nargs="+")
     ap.add_argument("--scale", type=int, default=2)
@@ -220,7 +222,11 @@ def main():
     ap.add_argument("--max-out", type=int, default=1 << 20, help="a texture whose upscaled size would exceed this many pixels (1024x1024 by default) is cleaned up at its own size instead")
     ap.add_argument("--max-px", type=int, default=1 << 20, help="skip textures larger than this many pixels (1024x1024 by default)")
     ap.add_argument("--cache", default=os.path.join(ROOT, "work", "realesrgan", "cache"))
-    a = ap.parse_args()
+    return ap.parse_args(argv)
+
+
+def main():
+    a = options()
     for i, p in enumerate(a.mas, 1):
         print(f"[{i}/{len(a.mas)}] {p}: {process(p, a)} textures enhanced", flush=True)
 

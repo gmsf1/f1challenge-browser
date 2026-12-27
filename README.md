@@ -20,19 +20,16 @@ You need a *readable* exe (the retail one is SafeDisc-encrypted; this project do
 
 ## Run locally
 
-With Python 3 and the browser build in `build_web/www`, double-click `Start.command` on macOS or run `./start.sh` on Linux. The script opens the launcher at `http://localhost:8007/`. Use **Choose game folder** on the first visit. Press Ctrl+C in the terminal to stop the server.
+With Python 3 and the browser build in `build_web/www`, double-click `Start.command` on macOS or run `./start.sh` on Linux. If you built the [all-car remaster](#all-car-remaster), the script opens it at `http://localhost:8009/`. Otherwise it opens `http://localhost:8007/` and you can use **Choose game folder** on the first visit. Press Ctrl+C in the terminal to stop the server.
 
 Debug: `http://localhost:8007/?autoplay&log` (host log), `&trace` (each game function once), `&d3d=1`, `&fps`, and the `?rc_*` switches below.
 
 ## Picture quality
 - On localhost, **Remastered** adds ambient occlusion, screen-space reflections, distance haze, local contrast and color grading to the 3D scene before the HUD. Move the pointer over the game and click **Remastered** to compare, or start with `?rc_realism=0`. The reflection pass estimates glossy surfaces from brightness and color, so bright track markings may pick up reflections too.
+- **Remastered** includes soft vehicle shadows. The renderer projects nearby vehicle meshes along the sunlight and checks the underside of the car for contact with the ground. A 20 m patch around the nearest visible parts keeps the cost bounded. Distant cars and parts omitted by the current camera can lose their shadows. Turn **Remastered** off to restore the game's shadow setting. The experimental screen-space sun effect is disabled in the browser.
 - The browser interpolates a midpoint between 3D frames when the display consistently refreshes faster than the game. It estimates small edge movements and favors the newest picture where the two frames differ sharply. This can add one refresh of latency. Use `?rc_smooth=0` to disable it. The `?fps` counter reports game frames only.
 - A post pass at present time: FXAA plus an edge-limited sharpen, with the 640x480 picture letterboxed into the window. Turn it off with `?rc_post=0` (`RC_POST=0` natively).
 - 16x anisotropic filtering, applied only where the game itself asks for trilinear filtering, so decals such as car sponsors stay where they are. `?rc_no_aa_filter=1` lowers it to 8x.
-- Screen-space shadows (experimental, off by default): a sun button next to the camera button, or `?rc_rtshadow=1`. While they are on, the game's own shadow level is held at 0 so the two do not overlap (it is put back when they are turned off). A pass between the 3D scene and the HUD marches a short ray
-  from every surface toward the sun through the depth buffer and darkens the pixel when something in front of it blocks the ray, which gives the cars, pit crew and walls soft
-  shadows on the tarmac. It only sees what is on screen, and the sun is the game's first directional light or, failing that, a fixed high one. Tune with `?rc_rtshadow_strength=0.55`,
-  `_dist=4` (metres), `_thick=1.5` and `_steps=16`. It costs about 20% of the frame rate at 2448x1836 (120 down to about 98 game frames a second in the pit lane).
 
 ## Texture tools
 Offline tools in `tools/` upscale the textures inside the game's `.mas` archives. They work on a copy of the game folder (each archive is rewritten in place
@@ -42,7 +39,7 @@ and the original is kept next to it as `.orig`), never on your only copy.
 - `tools/upscale_mas.py ARCHIVE.mas ...` upscales the 24-bit BMP and 24/32-bit TGA textures 2x with Real-ESRGAN (ncnn/Vulkan; put the release binary and models in
   `work/realesrgan/bin`). The magenta colour key is filled in before the model sees it and put back exactly afterwards, TGA alpha is upscaled when it has detail, and
   textures with no detail are skipped. Results are cached by content, so a rerun only does new work. The game holds every texture in its 1.5 GB heap, so a texture whose
-  upscaled size would pass 1024x1024 pixels (`--max-out`) is cleaned up by the model at its own size instead: with the 1024x1024 liveries doubled, a race with a full grid ran out of memory.
+  upscaled size would pass 1024x1024 pixels (`--max-out`) is cleaned up by the model at its own size by default. The all-car build raises this limit specifically for car maps.
 - Gritty surfaces (tarmac, grass, gravel, foliage, sky) are left alone by default, because the model smooths their grain away. `--grain 1.0` gives them a plain resize plus
   synthesized grain of the same spectrum (`tools/detail_synth.py`) instead. That doubles the pixels of every ground texture, so on a whole track (A1-Ring) it needed more
   than 1.5 GB of heap; use it on a few textures, with `--skip` or `--max-px` limiting the rest.
@@ -50,6 +47,18 @@ and the original is kept next to it as `.orig`), never on your only copy.
 
 Example for the 2002 cars (a few minutes; each car's archive grows from about 2 MB to 7-14 MB):
 `uv run --with pillow --with numpy python tools/upscale_mas.py "$GAME"/SeasonData/Vehicles/*/2002_*/TEAM.MAS --grain 1.0`
+
+### All-car remaster
+
+Start with a stock game folder and the [Real-ESRGAN executable and models](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases) in `work/realesrgan/bin`. Rebuild the browser port to get the updated heap allocator before loading a full grid.
+
+```sh
+PROFILE=host/profile.f1c.h ./build_web.sh
+uv run --with pillow --with numpy python tools/remaster_cars.py work/run_web work/remastered
+./start.sh
+```
+
+The generator makes a separate copy in a new directory. It processes the 44 team archives from 1999–2002, including both drivers' close-up body and cockpit meshes, default liveries, wings and steering wheel maps. Phong tessellation adds up to 3 mm of curvature at shared edge midpoints. Hard edges, seams, very thin triangles and the original distance models are preserved. Real-ESRGAN doubles each selected map's dimensions, up to 2048×2048. The GPU conversion runs once and can slow down games while it runs. The launcher only loads the finished copy. The **Remastered** switch controls lighting and post-processing. Meshes and maps stay installed when you switch it off.
 
 ### Toyota TF102 #25 preview
 
@@ -65,7 +74,7 @@ uv run --with pillow --with numpy python tools/upscale_mas.py work/toyota-textur
 uv run --with numpy python tools/toyota25.py work/run_web work/toyota-textures/ai.mas work/toyota25
 ```
 
-Run `python3 web/serve.py --port 8009 --game work/toyota25` and open [the local preview](http://localhost:8009/?autoplay). The first launch imports the copy into separate browser storage. Select **2002 → Toyota → Allan McNish** if your profile defaults to another car. Use Test Day for comparison. A full grid with enlarged textures can exhaust the game heap.
+Run `python3 web/serve.py --port 8009 --game work/toyota25` and open [the local preview](http://localhost:8009/?autoplay). The first launch imports the copy into separate browser storage. Select **2002 → Toyota → Allan McNish** if your profile defaults to another car. Use Test Day for comparison.
 
 ## Multiplayer
 `host/winsock.c` implements the game's Winsock calls on a virtual LAN. Players in one room get addresses `10.77.0.<id>`, and UDP broadcast, UDP and TCP

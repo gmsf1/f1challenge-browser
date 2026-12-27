@@ -33,7 +33,7 @@ uint32_t heap_alloc(uint32_t size, int zero) {
     uint32_t sz = round16(size ? size : 1), a = 0;
     pthread_mutex_lock(&g_heap_lock);
     uint32_t cls = sz / 16;
-    if (cls <= NCLASS && g_free[cls]) {
+    if (cls && cls <= NCLASS && g_free[cls]) {
         a = g_free[cls];
         g_free[cls] = R32(a);
     } else if (cls > NCLASS) {  /* first fit among large free blocks */
@@ -41,12 +41,21 @@ uint32_t heap_alloc(uint32_t size, int zero) {
         while (p && R32(p - 16) < sz) { prev = p; p = R32(p); }
         if (p) {
             a = p;
-            if (prev) W32(prev, R32(p)); else g_free[0] = R32(p);
-            sz = R32(p - 16);
+            uint32_t next = R32(p), spare = R32(p - 16) - sz;
+            /* Keep the unused part of a temporary livery buffer available for the next car. */
+            if (spare > 16 + NCLASS * 16) {
+                uint32_t tail = p + sz + 16;
+                W32(p - 16, sz);
+                W32(tail - 16, spare - 16);
+                W32(tail - 12, 0);
+                W32(tail, next);
+                next = tail;
+            }
+            if (prev) W32(prev, next); else g_free[0] = next;
         }
     }
     if (!a) {
-        if (g_heap_top + 16 + sz > HEAP_HI) {
+        if (!sz || (uint64_t)g_heap_top + 16 + sz > HEAP_HI) {
             pthread_mutex_unlock(&g_heap_lock);
             fprintf(stderr, "guest heap exhausted (%u bytes requested)\n", size);
             abort();
@@ -73,9 +82,25 @@ void heap_free(uint32_t a) {
     W32(a - 12, 0);
     g_live -= R32(a - 16);
     uint32_t cls = R32(a - 16) / 16;
-    if (cls > NCLASS) cls = 0;
-    W32(a, g_free[cls]);
-    g_free[cls] = a;
+    if (cls <= NCLASS) {
+        W32(a, g_free[cls]);
+        g_free[cls] = a;
+    } else {
+        /* Large blocks stay in address order so adjacent frees can coalesce. */
+        uint32_t prev = 0, next = g_free[0];
+        while (next && next < a) { prev = next; next = R32(next); }
+        if (next && a + R32(a - 16) + 16 == next) {
+            W32(a - 16, R32(a - 16) + 16 + R32(next - 16));
+            next = R32(next);
+        }
+        if (prev && prev + R32(prev - 16) + 16 == a) {
+            W32(prev - 16, R32(prev - 16) + 16 + R32(a - 16));
+            W32(prev, next);
+        } else {
+            W32(a, next);
+            if (prev) W32(prev, a); else g_free[0] = a;
+        }
+    }
     pthread_mutex_unlock(&g_heap_lock);
 }
 
