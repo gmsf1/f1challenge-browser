@@ -20,7 +20,7 @@ You need a *readable* exe (the retail one is SafeDisc-encrypted; this project do
 
 ## Run locally
 
-With Python 3 and the browser build in `build_web/www`, double-click `Start.command` on macOS or run `./start.sh` on Linux. If you built the [all-car remaster](#all-car-remaster), the script opens it at `http://localhost:8009/`. Otherwise it opens `http://localhost:8007/` and you can use **Choose game folder** on the first visit. Press Ctrl+C in the terminal to stop the server.
+With Python 3 and the browser build in `build_web/www`, double-click `Start.command` on macOS or run `./start.sh` on Linux. If you built the [all-car remaster](#all-car-remaster), the script opens it at `http://localhost:8010/` so its browser storage stays separate from the Toyota preview. Otherwise it opens `http://localhost:8007/` and you can use **Choose game folder** on the first visit. Press Ctrl+C in the terminal to stop the server.
 
 Debug: `http://localhost:8007/?autoplay&log` (host log), `&trace` (each game function once), `&d3d=1`, `&fps`, and the `?rc_*` switches below.
 
