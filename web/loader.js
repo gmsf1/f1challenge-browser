@@ -29,7 +29,14 @@ const NETPLAY_BASE = new URL(params.get('netplay') || './', location.href).href.
 const status = (t) => { $('status').textContent = t; };
 // the launcher's screens (index.html): loading, home, online, lobby
 const show = (view) => { for (const v of document.querySelectorAll('#panel .view')) v.classList.toggle('hidden', v.id !== 'view-' + view); };
-const fail = (e) => { status('Error: ' + e.message); $('panel').classList.remove('hidden'); show('loading'); };
+let slowStart;
+const fail = (e) => {
+  clearTimeout(slowStart);
+  status('Error: ' + (e.message || e));
+  $('retry').classList.remove('hidden');
+  $('panel').classList.remove('hidden');
+  show('loading');
+};
 const mb = (n) => (n / 1e6).toFixed(0);
 
 // ------------------------------------------------------------------ game files in OPFS
@@ -62,9 +69,98 @@ async function fileHandle(dir, relPath, create) {
 // installer, redistributables and translated copies the game never reads (~130 MB)
 const SKIP = /^(DirectX|Redist|Support|autorun|French|German|Italian)\//i;
 
+// The WebAssembly build starts at f_0058a19e. A mod can rename the game, but its
+// Windows installer, configuration utility or launcher can't run in this build.
+async function isGame(file) {
+  const h = new DataView(await file.slice(0, 4096).arrayBuffer());
+  if (h.byteLength < 64 || h.getUint16(0, true) !== 0x5a4d) return false;
+  const pe = h.getUint32(60, true);
+  if (pe + 88 > h.byteLength || h.getUint32(pe, true) !== 0x4550 ||
+      h.getUint16(pe + 24, true) !== 0x10b || h.getUint32(pe + 52, true) !== 0x400000 ||
+      h.getUint32(pe + 40, true) !== 0x18a19e || h.getUint32(pe + 84, true) > file.size) return false;
+  const count = h.getUint16(pe + 6, true);
+  let section = pe + 24 + h.getUint16(pe + 20, true);
+  if (!count || section + 40 * count > h.byteLength) return false;
+  for (let i = 0; i < count; i++, section += 40) {
+    if (h.getUint32(section + 20, true) + h.getUint32(section + 16, true) > file.size) return false;
+  }
+  return true;
+}
+
+async function gameExecutables(files) {
+  const names = [];
+  for (const { dest, get } of files) {
+    if (/^[^/\\]+\.exe$/i.test(dest) && await isGame(await get())) names.push(dest);
+  }
+  return names.sort();
+}
+
+async function installedFiles() {
+  const files = [];
+  for await (const [dest, h] of (await gameDir(false)).entries()) {
+    if (h.kind === 'file') files.push({ dest, get: () => h.getFile(), handle: h });
+  }
+  return files;
+}
+
+function chooseBase() {
+  status('This mod uses a different Windows executable. Select F1 Challenge 99-02.exe from your base installation to run the mod’s data.');
+  $('retry').href = '?choose=1';
+  $('retry').textContent = 'Choose another game folder';
+  $('pick-base').classList.remove('hidden');
+  $('retry').classList.remove('hidden');
+  return new Promise((resolve, reject) => {
+    $('base-exe').onchange = async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        if (!await isGame(file)) {
+          status('This file does not match the browser engine. Select a compatible F1 Challenge 99-02 v1.0.2.6 executable.');
+          return;
+        }
+        resolve(file);
+      } catch (err) { reject(err); }
+      $('pick-base').classList.add('hidden');
+      $('retry').classList.add('hidden');
+      $('retry').href = './';
+      $('retry').textContent = 'Return to launcher';
+    };
+  });
+}
+
+// Reuse the player's previous engine before replacing the browser's data folder.
+async function baseGame() {
+  if (await readMarker()) {
+    const files = await installedFiles();
+    const games = await gameExecutables(files);
+    const name = games.find(n => /^f1 challenge 99-02\.exe$/i.test(n)) || (games.length === 1 && games[0]);
+    if (name) return new Blob([await (await files.find(f => f.dest === name).get()).arrayBuffer()]);
+  }
+  return chooseBase();
+}
+
+async function writeFile(handle, data) {
+  const w = await handle.createWritable();
+  await w.write(data);
+  await w.close();
+}
+
+// The game exits before its first frame if Config.ini names the Windows PC's adapter.
+// Match host/d3d8.c in OPFS only, preserving the mod's paths and text encoding.
+async function configureVideo(handle) {
+  const bytes = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+  const text = new TextDecoder('latin1').decode(bytes);
+  const line = /^[ \t]*VIDEOGUID[ \t]*=[^\r\n]*/im.exec(text);
+  const guid = 'VIDEOGUID=D7B71E3E-4212-11CF-077A-9A2106C2CB35';
+  if (line && line[0] !== guid) {
+    await writeFile(handle, new Blob([bytes.subarray(0, line.index), guid, bytes.subarray(line.index + line[0].length)]));
+  }
+}
+
 async function importFromPicker(fileList) {
   // the whole folder, minus its own name: <picked>/a/b.dat -> a/b.dat
-  await copyIn([...fileList].map((f) => ({ dest: f.webkitRelativePath.split('/').slice(1).join('/'), size: f.size, get: async () => f })));
+  return copyIn([...fileList].map((f) => ({ dest: f.webkitRelativePath.split('/').slice(1).join('/'), size: f.size, get: async () => f })));
 }
 
 // Local dev server only (web/serve.py --game): the same folder, fetched instead of picked.
@@ -74,6 +170,20 @@ async function fetchGameManifest() {
     if (!r.ok) return null;
     return (await r.json()).map((e) => ({ dest: e.path, size: e.size, get: async () => (await fetch('/game/' + e.path.split('/').map(encodeURIComponent).join('/'))).blob() }));
   } catch { return null; }
+}
+
+// Home hides the HUD and mirrors. Use its first angle in the default driving slot instead.
+async function useOnboardView() {
+  const file = await fileHandle(await gameDir(false), 'Save/default.cfg', false);
+  const cfg = await (await file.getFile()).text();
+  const onboard = cfg.match(/^LocalCam=ONBOARD001(\s*\{[^{}]*\})/m)?.[1];
+  const cockpit = cfg.match(/^LocalCam=TVCOCKPIT\s*\{[^{}]*\}/m)?.[0];
+  // Only change the matching local camera preset, once per import.
+  if (!onboard?.includes('Fov=(85.500000, 62.500000)') ||
+      !cockpit?.includes('Fov=(90.500000, 62.500000)') || cfg.includes('\uFFFD')) return;
+  const w = await file.createWritable();
+  await w.write(cfg.replace(cockpit, () => 'LocalCam=TVCOCKPIT' + onboard));
+  await w.close();
 }
 
 // The owner's private copy of the game (cloud/upload_game.py -> R2, served by cloud/relay behind a token).
@@ -102,9 +212,13 @@ const sigOf = async (list) => {
 
 async function copyIn(all) {
   const list = all.filter((e) => e.dest && !SKIP.test(e.dest));
-  if (!list.some((e) => e.dest.toLowerCase().endsWith('.exe'))) throw new Error('No .exe in that folder.');
+  if (!list.some(f => /^config\.ini$/i.test(f.dest)) || !list.some(f => /^options\//i.test(f.dest))) {
+    throw new Error('Choose the installed game folder containing Config.ini and Options. Install loose mod files into a game copy first.');
+  }
+  const games = await gameExecutables(list);
+  const base = games.length ? null : await baseGame();
   const root = await navigator.storage.getDirectory();
-  try { await root.removeEntry(OPFS_DIR, { recursive: true }); } catch {}
+  try { await root.removeEntry(OPFS_DIR, { recursive: true }); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
   await navigator.storage.persist?.();
   const dir = await gameDir(true);
   const total = list.reduce((s, e) => s + e.size, 0);
@@ -112,12 +226,11 @@ async function copyIn(all) {
   $('progress').classList.remove('hidden');
   for (const e of list) {
     status(`Copying ${e.dest} (${mb(done)} / ${mb(total)} MB)`);
-    const w = await (await fileHandle(dir, e.dest, true)).createWritable();
-    await w.write(await e.get());
-    await w.close();
+    await writeFile(await fileHandle(dir, e.dest, true), await e.get());
     done += e.size;
     $('progress').value = done / total;
   }
+  if (base) await writeFile(await dir.getFileHandle('rc-base.exe', { create: true }), base);
   await writeMarker(await sigOf(list));
   $('progress').classList.add('hidden');
 }
@@ -383,8 +496,16 @@ async function lanConnect(base, room) {
 }
 
 async function run(session) {
-  $('panel').classList.add('hidden');
-  fullscreenTip();
+  const exe = $('game-exe').value;
+  show('loading');
+  $('pick').classList.add('hidden');
+  $('help').classList.add('hidden');
+  $('bucket').classList.add('hidden');
+  status(`Starting ${exe}…`);
+  slowStart = setTimeout(() => {
+    status(`Still waiting for ${exe} to show a frame. Check the game version and mod files if this continues.`);
+    $('retry').classList.remove('hidden');
+  }, 30000);
   if (session) await clearNetSaves(session);
   const params0 = new URLSearchParams(location.search);
   if (params0.get('playername')) await setPlayerName(params0.get('playername'));
@@ -395,18 +516,28 @@ async function run(session) {
   sizeCanvas();
   const script = document.createElement('script');
   script.src = 'build/recomp.js';
-  await new Promise((ok, fail) => { script.onload = ok; script.onerror = fail; document.head.appendChild(script); });
+  await new Promise((ok, reject) => {
+    script.onload = ok;
+    script.onerror = () => reject(new Error('Could not download the game engine. Please retry.'));
+    document.head.appendChild(script);
+  });
   const M = await createRecomp({
     arguments: ['/opfs/' + OPFS_DIR],
+    onAbort: () => fail(new Error(`Could not run ${exe}. Check your installed game version, mod files and available memory.`)),
+    onExit: code => fail(new Error(`${exe} exited (code ${code}). Check that the installed game and mod files are complete.`)),
     print: (t) => console.log(t),
-    printErr: (t) => { console.log(t); if (/^\[(winsock|miles)\]/.test(t)) (window.__net = window.__net || []).push(t); },
+    printErr: (t) => {
+      console.log(t);
+      if (/^\[(winsock|miles)\]/.test(t)) (window.__net = window.__net || []).push(t);
+      if (slowStart && /^\[kernel32\] ExitProcess/.test(t)) fail(new Error('Game exited during startup. Check Config.ini and the installed mod files.'));
+    },
     preRun: [(m) => {
       if (params.has('mute')) m.ENV.RC_NO_AUDIO = '1';
-      if (params.get('exe')) m.ENV.RC_EXE = params.get('exe');
       if (params.has('log')) m.ENV.RC_LOG = '1';
       if (params.has('trace')) m.ENV.RC_TRACE_FN = '1';   // each guest function the first time it runs
       if (params.has('d3d')) m.ENV.RC_LOG_D3D = params.get('d3d') || '1';
       for (const [k, v] of params) if (k.startsWith('rc_')) m.ENV[k.toUpperCase()] = v;   // any RC_* debugging variable, e.g. ?rc_only_draws=1-40
+      m.ENV.RC_EXE = exe;
       if (lan) { m.ENV.RC_LAN = '1'; m.ENV.RC_LAN_ID = String(lan.id); }
       // F1 Challenge moves its controls to a joystick whenever one is listed, so list one only if a pad is already connected
       m.ENV.RC_PADS = params.has('pads') ? params.get('pads') : (navigator.getGamepads && [...navigator.getGamepads()].some((g) => g && g.connected) ? '1' : '0');
@@ -440,11 +571,20 @@ async function run(session) {
   // the time a frame has to simulate are counted in those (netplay.js: autoDelay), so following a 120 Hz
   // display would halve both. Solo play follows the display. A frame is due every 1/60 s, with a little
   // tolerance so a 60 Hz display's own jitter doesn't skip one.
-  let due = 0;
+  let due = 0, starting = true;
   const frame = (t) => {
     poll(M);
     if (!session || t >= due - 4) {
-      if (M._rc_gpu_pump(1, t)) { due = Math.max(due + 1000 / 60, t - 4); }
+      if (M._rc_gpu_pump(1, t)) {
+        if (starting) {
+          starting = false;
+          clearTimeout(slowStart);
+          slowStart = null;
+          $('panel').classList.add('hidden');
+          fullscreenTip();
+        }
+        due = Math.max(due + 1000 / 60, t - 4);
+      }
     } else M._rc_gpu_pump(0, t);   // spare refresh, no new lockstep frame
     requestAnimationFrame(frame);
   };
@@ -483,10 +623,27 @@ async function boot() {
     show('online');
     ($('np-code').value ? $('np-join') : $('np-name')).focus();
   };
-  const ready = () => {
+  const ready = async () => {
+    const files = await installedFiles();
+    const config = files.find(f => /^config\.ini$/i.test(f.dest));
+    if (!config) throw new Error('Config.ini is missing. Choose the complete installed game folder.');
+    const games = await gameExecutables(files);
+    if (!games.length) {
+      const base = await chooseBase();
+      await writeFile(await (await gameDir(false)).getFileHandle('rc-base.exe', { create: true }), base);
+      games.push('rc-base.exe');
+    }
+    await configureVideo(config.handle);
+    const select = $('game-exe');
+    select.replaceChildren(...games.map(name => new Option(name, name)));
+    const requested = params.get('exe') || params.get('rc_exe') || games[Number.parseInt(params.get('gameIndex'), 10)];
+    const preferred = requested || 'F1 Challenge 99-02.exe';
+    const match = games.find(name => name.toLowerCase() === preferred.toLowerCase());
+    if (match) select.value = match;
+    $('game-choice').classList.toggle('hidden', games.length === 1);
     show('home');
     if (params.get('join')) goOnline();   // an invite link goes straight to joining
-    if (params.has('autoplay')) $('play').click();
+    if (params.has('autoplay') && (match || (!requested && games.length === 1))) $('play').click();
   };
   $('play').onclick = () => run().catch(fail);
   $('go-online').onclick = () => {   // the game's own multiplayer over the virtual LAN
@@ -499,16 +656,18 @@ async function boot() {
     const room = $('lan-room').value.trim() || 'f1', url = $('lan-url').value.trim(), name = $('lan-name').value.trim();
     if (!/^wss?:\/\//.test(url)) { $('lan-msg').textContent = 'The relay address starts with ws:// or wss://.'; return; }
     try { localStorage.setItem('rc-lan-room', room); localStorage.setItem('rc-lan-url', url); localStorage.setItem('rc-lan-name', name); } catch { /* storage blocked */ }
-    location.search = '?autoplay&lan=' + encodeURIComponent(url) + '&room=' + encodeURIComponent(room) + (name ? '&playername=' + encodeURIComponent(name) : '');   // reload: the relay is joined before the game starts
+    location.search = '?autoplay&gameIndex=' + $('game-exe').selectedIndex + '&lan=' + encodeURIComponent(url) + '&room=' + encodeURIComponent(room) + (name ? '&playername=' + encodeURIComponent(name) : '');
   };
   for (const b of document.querySelectorAll('[data-go]')) b.onclick = () => show(b.dataset.go);
   $('folder').onchange = async (e) => {
     $('pick').classList.add('hidden');
-    try { await importFromPicker(e.target.files); ready(); }
-    catch (err) { status(err.message); $('pick').classList.remove('hidden'); }
+    try { await importFromPicker(e.target.files); await ready(); }
+    catch (err) { showPicker(err.message); }
+    finally { e.target.value = ''; }
   };
   const showPicker = (msg) => {
     status(msg);
+    $('progress').classList.add('hidden');
     $('pick').classList.remove('hidden');
     $('help').classList.remove('hidden');
   };
@@ -524,7 +683,7 @@ async function boot() {
     try {
       await copyIn(await fetchBucketManifest(token));
       try { localStorage.setItem('rc-game-token', token); } catch { /* storage blocked */ }
-      ready();
+      await ready();
     } catch (err) {
       try { localStorage.removeItem('rc-game-token'); } catch { /* storage blocked */ }
       $('bucket').classList.remove('hidden');
@@ -533,6 +692,7 @@ async function boot() {
   };
   $('reset').onclick = (e) => { e.preventDefault(); show('loading'); showPicker('Choose your F1 Challenge 99-02 folder.'); };
   // dev server with a game folder: load it automatically, and again whenever its files change
+  if (params.has('choose')) { showPicker('Choose your installed game folder.'); return; }
   const served = LOCAL_DEV ? await fetchGameManifest() : null;
   if (served) {
     const have = await readMarker();
@@ -541,14 +701,13 @@ async function boot() {
       $('pick').classList.add('hidden');
       try { await copyIn(served); } catch (err) { showPicker(err.message); return; }
     }
-    ready();
-    return;
-  }
-  if (!(await readMarker())) {
+    try { await useOnboardView(); } catch (err) { console.warn('Keeping current camera settings', err); }
+  } else if (!(await readMarker())) {
     showPicker('Choose your F1 Challenge 99-02 folder to start.');
     return;
   }
-  ready();
+  try { await ready(); }
+  catch (err) { showPicker(err.message); }
 }
 
 // ------------------------------------------------------------------ fullscreen
@@ -623,7 +782,7 @@ async function buildVersion() {
   const wasm = await fetch('build/recomp.wasm', { method: 'HEAD' }).catch(() => null);
   // the ETag comes back weak (W/"...") when the response is compressed: compare only its value
   const etag = (wasm?.headers.get('ETag') || '').replace(/^W\//, '').replace(/"/g, '');
-  return `${marker?.version || 'local'}:${etag || wasm?.headers.get('Content-Length') || '?'}`;
+  return `${marker?.version || 'local'}:${$('game-exe').selectedIndex}:${etag || wasm?.headers.get('Content-Length') || '?'}`;
 }
 
 function setupOnline() {
@@ -750,4 +909,4 @@ function setupKbdHelp() {
 
 setupFullscreen();
 setupKbdHelp();
-boot();
+boot().catch(fail);

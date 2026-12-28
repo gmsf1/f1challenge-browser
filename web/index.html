@@ -206,22 +206,28 @@
       <!-- loading: browser checks, the first-visit download, errors -->
       <section id="view-loading" class="view">
         <h1 class="brand">F1 Challenge 99-02</h1>
-        <p id="status">Checking your browser…</p>
+        <p id="status" role="status">Checking your browser…</p>
+        <a id="retry" class="hidden" href="./">Return to launcher</a>
         <progress id="progress" class="hidden" max="1" value="0"></progress>
         <div>
           <label id="pick" class="btn hidden" style="margin-top:16px">Choose game folder
             <input id="folder" type="file" webkitdirectory multiple hidden>
           </label>
+          <label id="pick-base" class="btn hidden" style="margin-top:16px">Choose base game .exe
+            <input id="base-exe" type="file" accept=".exe" hidden>
+          </label>
           <button id="bucket" class="btn secondary" type="button" style="margin-top:12px">Load from my private bucket</button>
         </div>
-        <p id="help" class="hidden small">Pick your F1 Challenge 99-02 folder: the one that holds the game executable and its data folders. It is copied
-          into this browser's private storage once and never leaves your computer.</p>
+        <p id="help" class="hidden small">Choose the installed folder containing the game .exe and Config.ini. Installed cars, tracks and seasons are included. Files stay in this browser on your device.</p>
       </section>
 
       <!-- home: solo or online -->
       <section id="view-home" class="view hidden">
         <h1 class="brand">F1 Challenge 99-02</h1>
         <p class="tagline">Pick how you want to play.</p>
+        <label class="field hidden" id="game-choice" style="margin-bottom:16px">Game or mod
+          <select id="game-exe"></select>
+        </label>
         <div class="choices">
           <button id="play" class="choice">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -364,7 +370,7 @@
     <h3>Camera and session</h3>
     <div class="row"><span class="label">Look left / right</span><div class="keys"><kbd>V</kbd><kbd>N</kbd></div></div>
     <div class="row"><span class="label">Cockpit camera</span><div class="keys"><kbd>Insert</kbd> or the camera button</div></div>
-    <div class="row"><span class="label">TV camera</span><div class="keys"><kbd>Home</kbd></div></div>
+    <div class="row"><span class="label">Onboard cameras (no HUD)</span><div class="keys"><kbd>Home</kbd> or <kbd>Fn</kbd> + <kbd>←</kbd></div></div>
     <div class="row"><span class="label">Look behind</span><div class="keys"><kbd>B</kbd></div></div>
     <div class="row"><span class="label">Instant replay</span><div class="keys"><kbd>R</kbd></div></div>
     <div class="row"><span class="label">Restart race</span><div class="keys"><kbd>Y</kbd></div></div>

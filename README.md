@@ -18,6 +18,12 @@ You need a *readable* exe (the retail one is SafeDisc-encrypted; this project do
 (extract it over the install; keep the corrected `Config.ini`: `CIRCUITS\`, `AUDIO\VEHICLE\`, `REPLAYS\`,
 `VIDEOGUID=D7B71E3E-4212-11CF-077A-9A2106C2CB35`). Menus: click ✓ on Test Day, pick a circuit, ✓ again, then the drive flag.
 
+## Playing an installed mod
+
+Open [the launcher](https://f1challenge.pages.dev/) in a WebGPU browser. Select the installed game or mod folder containing `Config.ini`, `Options` and the season data. Extract archives and install loose add-ons into a copy of the game first. Changing folders replaces the browser's imported copy, including local saves inside it. Files in the selected folder stay untouched.
+
+The launcher checks top-level executables by their Windows headers, even if renamed. Choose from **Game or mod** when several match. For a mod with its own Windows launcher, the browser reuses a compatible installed base or asks for your F1 Challenge 99-02 v1.0.2.6 game executable. It loads the mod's data and updates the graphics adapter ID in the browser copy. Native DLLs and changes to the Windows engine do not carry over. Use matching mod versions for multiplayer.
+
 ## Run locally
 
 With Python 3 and the browser build in `build_web/www`, double-click `Start.command` on macOS or run `./start.sh` on Linux. If you built the [all-car remaster](#all-car-remaster), the script opens it at `http://localhost:8010/` so its browser storage stays separate from the Toyota preview. Otherwise it opens `http://localhost:8007/` and you can use **Choose game folder** on the first visit. Press Ctrl+C in the terminal to stop the server.
