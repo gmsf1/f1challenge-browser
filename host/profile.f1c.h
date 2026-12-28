@@ -8,6 +8,9 @@
 #define PROFILE_GUEST_EXE  "F1 Challenge 99-02.exe"
 #define PROFILE_TITLE      "F1 Challenge 99-02"
 
+/* Compatible mods can start from a different Windows launcher. */
+#define PROFILE_GAME_ENTRY 0x58a19eu
+
 #define PROFILE_REGISTRY
 
 /* The Display option "Shadows" (PLR "Shadows", 0 to 3): the live value is the first dword of its settings entry, read directly by the shadow drawing. */

@@ -51,6 +51,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def translate_path(self, path):
         p = urllib.parse.unquote(urllib.parse.urlparse(path).path)
+        if p == "/zip.min.js":
+            return os.path.join(ROOT, "cloud/site/node_modules/@zip.js/zip.js/dist/zip.min.js")
         if GAME and p.startswith("/game/"):
             return os.path.join(GAME, p[len("/game/"):])
         if p.startswith("/build/"):

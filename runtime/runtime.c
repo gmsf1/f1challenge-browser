@@ -355,12 +355,12 @@ int load_image(const char *path, LoadedImage *out) {
             g_nimports++;
         }
     }
-    free(file);
     out->image_base = image_base;
     g_image_lo = image_base;
     g_image_hi = image_base + rd32(opt + 56);   /* SizeOfImage */
     out->entry = image_base + entry;
     out->num_imports = g_nimports;
+    free(file);
     return 0;
 }
 

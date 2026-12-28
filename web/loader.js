@@ -1,5 +1,5 @@
-// F1 Challenge 99-02 in the browser: copies the player's own game folder into OPFS (once; it never leaves the
-// computer), starts the recompiled build (build/recomp.js), replays its frames with WebGPU and feeds it
+// F1 Challenge 99-02 in the browser: reads a local game ZIP or folder, uses OPFS for writable files,
+// starts the recompiled build (build/recomp.js), replays its frames with WebGPU and feeds it
 // input and audio.
 //
 // URL options: ?mute (no audio) ?fps (frame rate in the console) ?log (host log) ?autoplay
@@ -17,7 +17,8 @@
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const OPFS_DIR = 'rcgame';
+let gamePath = 'rcgame';
+let assets, sessionVersion;
 const WORKERS_RELAY = /^f1challenge\..+\.workers\.dev$/.test(location.hostname)
   ? 'wss://' + location.hostname.replace(/^f1challenge\./, 'f1challenge-relay.') : '';
 const PAGES = location.hostname.endsWith('.pages.dev');
@@ -43,10 +44,11 @@ const mb = (n) => (n / 1e6).toFixed(0);
 
 async function gameDir(create) {
   const root = await navigator.storage.getDirectory();
-  return root.getDirectoryHandle(OPFS_DIR, { create });
+  return root.getDirectoryHandle(gamePath, { create });
 }
 
 async function readMarker() {
+  if (sessionVersion) return { version: sessionVersion };
   try {
     const f = await (await (await gameDir(false)).getFileHandle(MARKER)).getFile();
     return JSON.parse(await f.text());
@@ -75,16 +77,35 @@ async function isGame(file) {
   const h = new DataView(await file.slice(0, 4096).arrayBuffer());
   if (h.byteLength < 64 || h.getUint16(0, true) !== 0x5a4d) return false;
   const pe = h.getUint32(60, true);
-  if (pe + 88 > h.byteLength || h.getUint32(pe, true) !== 0x4550 ||
+  if (pe + 132 > h.byteLength || h.getUint32(pe, true) !== 0x4550 ||
       h.getUint16(pe + 24, true) !== 0x10b || h.getUint32(pe + 52, true) !== 0x400000 ||
-      h.getUint32(pe + 40, true) !== 0x18a19e || h.getUint32(pe + 84, true) > file.size) return false;
+      h.getUint32(pe + 84, true) > file.size) return false;
+  const entry = h.getUint32(pe + 40, true);
   const count = h.getUint16(pe + 6, true);
   let section = pe + 24 + h.getUint16(pe + 20, true);
   if (!count || section + 40 * count > h.byteLength) return false;
+  const sections = [];
   for (let i = 0; i < count; i++, section += 40) {
-    if (h.getUint32(section + 20, true) + h.getUint32(section + 16, true) > file.size) return false;
+    const va = h.getUint32(section + 12, true), raw = h.getUint32(section + 20, true);
+    const size = h.getUint32(section + 16, true), memory = h.getUint32(section + 8, true);
+    if (raw + size > file.size || va + memory > 0xfc00000) return false;
+    sections.push({va, raw, length: Math.min(size, memory)});
   }
-  return true;
+  if (entry === 0x18a19e) return true;
+  // A custom Windows launcher can still contain the compiled game's startup,
+  // imports and menu tables. Check the mapped addresses, independent of filename.
+  if (h.getUint32(pe + 128, true) !== 0x1bba18) return false;
+  async function word(rva) {
+    const s = sections.find(s => rva >= s.va && rva + 4 <= s.va + s.length);
+    if (!s) return;
+    const offset = s.raw + rva - s.va;
+    return new DataView(await file.slice(offset, offset + 4).arrayBuffer()).getUint32(0, true);
+  }
+  if (await word(0x18a19e) !== 0x6aec8b55 || await word(0x1cc1b8) !== 0x5f505041) return false;
+  const extended = await word(0x1c7510) === 0;
+  const names = extended ? 0x4d80e0 : 0x1c7510, actions = extended ? 0x4d89c0 : 0x84cfc;
+  return await word(names) === 0x5cc1b8 && await word(names + 508 * 4) === 0x5c7d04 &&
+    await word(actions) === 0x480671 && await word(actions + 508 * 4) === 0x484cbc;
 }
 
 async function gameExecutables(files) {
@@ -116,10 +137,10 @@ async function findBase(files) {
 }
 
 function chooseBase() {
-  status('The mod needs a compatible base game. Choose its .exe or select the installed F1 Challenge 99-02 folder to search it automatically.');
+  status('We searched this mod and your browser storage. This version needs a separate F1 Challenge 99-02 v1.0.2.6 installation.');
   $('help').classList.add('hidden');
   $('retry').href = '?choose=1';
-  $('retry').textContent = 'Choose another game folder';
+  $('retry').textContent = 'Choose another ZIP or folder';
   const controls = [$('pick-base'), $('search-base'), $('retry')];
   for (const el of controls) el.classList.remove('hidden');
   return new Promise((resolve, reject) => {
@@ -130,7 +151,7 @@ function chooseBase() {
       try {
         const file = await findBase([...input.files].map(f => ({ dest: f.name, get: () => f })));
         if (!file) {
-          status('No match found. Choose your F1 Challenge 99-02 v1.0.2.6 base game, even if the file was renamed.');
+          status('That selection has no supported game engine. Choose the original v1.0.2.6 game or try another ZIP or folder.');
           return;
         }
         status('Base game found. Preparing the mod…');
@@ -175,9 +196,40 @@ async function configureVideo(handle) {
   }
 }
 
+async function zipFiles(archive) {
+  status('Reading ZIP…');
+  await import('./zip.min.js');
+  const reader = new zip.ZipReader(new zip.BlobReader(archive));
+  const files = [];
+  let total = 0;
+  for await (const entry of reader.getEntriesGenerator()) {
+    if (entry.directory) continue;
+    const dest = entry.filename.replaceAll('\\', '/');
+    if (dest.startsWith('__MACOSX/')) continue;
+    if (entry.encrypted || dest.includes('\0') || dest.split('/').some(p => !p || p === '.' || p === '..' || p.includes(':')))
+      throw new Error('Choose an unencrypted game ZIP with valid relative paths.');
+    const size = entry.uncompressedSize;
+    total += size;
+    if (!Number.isSafeInteger(size) || size < 0 || size > 512 * 2**20 || total > 32 * 2**30 || files.length >= 100000)
+      throw new Error('ZIP too large. Extract it and choose the game folder.');
+    files.push({ dest, size, get: () => entry.getData(new zip.BlobWriter(), { checkSignature: true }) });
+  }
+  const roots = files.filter(f => /(^|\/)config\.ini$/i.test(f.dest))
+    .map(f => f.dest.slice(0, -'config.ini'.length))
+    .filter(root => files.some(f => f.dest.startsWith(root) && /^options\//i.test(f.dest.slice(root.length))));
+  if (roots.length !== 1) throw new Error('Choose a ZIP containing one complete game, or extract it and select the game folder.');
+  const seen = new Set();
+  return files.filter(f => f.dest.startsWith(roots[0])).map(f => {
+    const dest = f.dest.slice(roots[0].length);
+    if (seen.has(dest) || dest === MARKER) throw new Error('Duplicate or reserved path in ZIP.');
+    seen.add(dest);
+    return { ...f, dest };
+  });
+}
+
 async function importFromPicker(fileList) {
   // the whole folder, minus its own name: <picked>/a/b.dat -> a/b.dat
-  return copyIn([...fileList].map((f) => ({ dest: f.webkitRelativePath.split('/').slice(1).join('/'), size: f.size, get: async () => f })));
+  return copyIn([...fileList].map((f) => ({ dest: f.webkitRelativePath.split('/').slice(1).join('/'), size: f.size, get: async () => f })), true);
 }
 
 // Local dev server only (web/serve.py --game): the same folder, fetched instead of picked.
@@ -227,29 +279,94 @@ const sigOf = async (list) => {
   return [...new Uint8Array(digest)].slice(0, 6).map((b) => b.toString(16).padStart(2, '0')).join('');
 };
 
-async function copyIn(all) {
+// Keep only small files and writable state in OPFS for temporary sessions.
+// WasmFS asks this tab for the large read-only assets as the game opens them.
+function streamAssets(list) {
+  const channel = new BroadcastChannel(crypto.randomUUID());
+  const cache = new Map();
+  let bytes = 0;
+  channel.onmessage = async ({data}) => {
+    if (!data.request) return;
+    const {index} = data;
+    const item = list[index];
+    try {
+      let blob = cache.get(index);
+      if (!blob) {
+        blob = await item.get();
+        if (blob.size !== item.size) throw new Error('Unexpected file size');
+        cache.set(index, blob);
+        bytes += blob.size;
+        while (bytes > 128 * 2**20) {
+          const first = cache.keys().next().value;
+          bytes -= cache.get(first).size;
+          cache.delete(first);
+        }
+      }
+      channel.postMessage({index, blob});
+    } catch (err) {
+      channel.postMessage({index});
+      fail(new Error(`Could not read ${item.dest}. Reopen the ZIP or folder. ${err.message}`));
+    }
+  };
+  return channel;
+}
+
+async function copyIn(all, picked = false, archive = false) {
   const list = all.filter((e) => e.dest && !SKIP.test(e.dest));
   if (!list.some(f => /^config\.ini$/i.test(f.dest)) || !list.some(f => /^options\//i.test(f.dest))) {
     throw new Error('Choose the installed game folder containing Config.ini and Options. Install loose mod files into a game copy first.');
   }
+  status('Checking game files…');
   const games = await gameExecutables(list);
   const base = games.length ? null : await baseGame(all);
   const root = await navigator.storage.getDirectory();
-  try { await root.removeEntry(OPFS_DIR, { recursive: true }); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
-  await navigator.storage.persist?.();
-  const dir = await gameDir(true);
   const total = list.reduce((s, e) => s + e.size, 0);
-  let done = 0;
-  $('progress').classList.remove('hidden');
-  for (const e of list) {
-    status(`Copying ${e.dest} (${mb(done)} / ${mb(total)} MB)`);
-    await writeFile(await fileHandle(dir, e.dest, true), await e.get());
-    done += e.size;
-    $('progress').value = done / total;
+  const {quota, usage} = await navigator.storage.estimate();
+  const persistent = !archive && await navigator.storage.persist?.();
+  // Private windows can report more space than they actually allow.
+  let stream = archive || (picked && (total > quota - usage || (!persistent && total > 2**31)));
+  // A failed full import can leave an incomplete copy using up the private window's quota.
+  if (stream) {
+    try { await (await root.getDirectoryHandle('rcgame')).getFileHandle(MARKER); }
+    catch (e) {
+      if (e.name !== 'NotFoundError') throw e;
+      await removeImport('rcgame');
+    }
   }
-  if (base) await writeFile(await dir.getFileHandle('rc-base.exe', { create: true }), base);
-  await writeMarker(await sigOf(list));
-  $('progress').classList.add('hidden');
+  async function removeImport(path) {
+    try { await root.removeEntry(path, { recursive: true }); }
+    catch (e) { if (e.name !== 'NotFoundError') throw e; }
+  }
+  for (;;) {
+    assets?.close();
+    sessionVersion = null;
+    gamePath = stream ? 'rcstream' : 'rcgame';
+    await removeImport(gamePath);
+    const dir = await gameDir(true);
+    assets = stream ? streamAssets(list) : null;
+    $('progress').classList.remove('hidden');
+    let done = 0;
+    try {
+      for (const [i, e] of list.entries()) {
+        const lazy = stream && e.size > 128 * 1024 && /\.(mas|bik|wav|bmp|tga|mp3|dds)$/i.test(e.dest);
+        const handle = await fileHandle(dir, e.dest, true);
+        await writeFile(handle, lazy ? `rc-asset:${assets.name}:${i}:${e.size}` : await e.get());
+        done += e.size;
+        $('progress').value = stream ? (i + 1) / list.length : done / total;
+        status(stream ? `Preparing game… ${Math.round($('progress').value * 100)}%` : `Copying game… ${mb(done)} / ${mb(total)} MB`);
+      }
+      if (base) await writeFile(await dir.getFileHandle('rc-base.exe', { create: true }), base);
+      const version = await sigOf(list);
+      if (stream) sessionVersion = version;
+      else await writeMarker(version);
+      $('progress').classList.add('hidden');
+      return;
+    } catch (err) {
+      if (!picked || stream || !['QuotaExceededError', 'NotReadableError'].includes(err.name)) throw err;
+      await removeImport(gamePath);
+      stream = true;
+    }
+  }
 }
 
 // ------------------------------------------------------------------ input
@@ -512,10 +629,11 @@ async function lanConnect(base, room) {
   return lan;
 }
 
-async function run(session) {
+async function run(session, params0 = new URLSearchParams(location.search)) {
   const exe = $('game-exe').value;
   show('loading');
   $('pick').classList.add('hidden');
+  $('pick-zip').classList.add('hidden');
   $('help').classList.add('hidden');
   $('bucket').classList.add('hidden');
   status(`Starting ${exe}…`);
@@ -524,7 +642,6 @@ async function run(session) {
     $('retry').classList.remove('hidden');
   }, 30000);
   if (session) await clearNetSaves(session);
-  const params0 = new URLSearchParams(location.search);
   if (params0.get('playername')) await setPlayerName(params0.get('playername'));
   let lan = null;
   if (params0.get('lan')) {
@@ -539,7 +656,7 @@ async function run(session) {
     document.head.appendChild(script);
   });
   const M = await createRecomp({
-    arguments: ['/opfs/' + OPFS_DIR],
+    arguments: ['/opfs/' + gamePath],
     onAbort: () => fail(new Error(`Could not run ${exe}. Check your installed game version, mod files and available memory.`)),
     onExit: code => fail(new Error(`${exe} exited (code ${code}). Check that the installed game and mod files are complete.`)),
     print: (t) => console.log(t),
@@ -659,6 +776,7 @@ async function boot() {
     const match = games.find(name => name.toLowerCase() === preferred.toLowerCase());
     if (match) select.value = match;
     $('game-choice').classList.toggle('hidden', games.length === 1);
+    $('play-hint').textContent = assets ? 'Temporary session. Reopening your files resets these saves.' : 'Pick how you want to play.';
     show('home');
     if (params.get('join')) goOnline();   // an invite link goes straight to joining
     if (params.has('autoplay') && (match || (!requested && games.length === 1))) $('play').click();
@@ -674,19 +792,35 @@ async function boot() {
     const room = $('lan-room').value.trim() || 'f1', url = $('lan-url').value.trim(), name = $('lan-name').value.trim();
     if (!/^wss?:\/\//.test(url)) { $('lan-msg').textContent = 'The relay address starts with ws:// or wss://.'; return; }
     try { localStorage.setItem('rc-lan-room', room); localStorage.setItem('rc-lan-url', url); localStorage.setItem('rc-lan-name', name); } catch { /* storage blocked */ }
+    if (assets) {
+      const query = new URLSearchParams({lan: url, room, playername: name});
+      run(null, query).catch(fail);
+      return;
+    }
     location.search = '?autoplay&gameIndex=' + $('game-exe').selectedIndex + '&lan=' + encodeURIComponent(url) + '&room=' + encodeURIComponent(room) + (name ? '&playername=' + encodeURIComponent(name) : '');
   };
   for (const b of document.querySelectorAll('[data-go]')) b.onclick = () => show(b.dataset.go);
-  $('folder').onchange = async (e) => {
+  $('archive').onchange = $('folder').onchange = async (e) => {
+    if (!e.target.files.length) return;
     $('pick').classList.add('hidden');
-    try { await importFromPicker(e.target.files); await ready(); }
-    catch (err) { showPicker(err.message); }
+    $('pick-zip').classList.add('hidden');
+    $('help').classList.add('hidden');
+    try {
+      if (e.target === $('archive')) await copyIn(await zipFiles(e.target.files[0]), true, true);
+      else await importFromPicker(e.target.files);
+      await ready();
+    } catch (err) {
+      showPicker(err.name === 'QuotaExceededError'
+        ? 'This window has too little space even for settings and small files. Free storage or try a normal window.'
+        : err.message);
+    }
     finally { e.target.value = ''; }
   };
   const showPicker = (msg) => {
     status(msg);
     $('progress').classList.add('hidden');
     $('pick').classList.remove('hidden');
+    $('pick-zip').classList.remove('hidden');
     $('help').classList.remove('hidden');
   };
 
@@ -697,6 +831,7 @@ async function boot() {
     token = token || (prompt('Token for your private game bucket:') || '').trim();
     if (!token) return;
     $('pick').classList.add('hidden');
+    $('pick-zip').classList.add('hidden');
     $('bucket').classList.add('hidden');
     try {
       await copyIn(await fetchBucketManifest(token));
@@ -708,9 +843,15 @@ async function boot() {
       showPicker(err.message);
     }
   };
-  $('reset').onclick = (e) => { e.preventDefault(); show('loading'); showPicker('Choose your F1 Challenge 99-02 folder.'); };
+  $('reset').onclick = (e) => { e.preventDefault(); show('loading'); showPicker('Choose your game ZIP or installed folder.'); };
   // dev server with a game folder: load it automatically, and again whenever its files change
-  if (params.has('choose')) { showPicker('Choose your installed game folder.'); return; }
+  if (params.has('choose')) {
+    const url = new URL(location.href);
+    url.searchParams.delete('choose');
+    history.replaceState(null, '', url);
+    showPicker('Choose your game ZIP or installed folder.');
+    return;
+  }
   const served = LOCAL_DEV ? await fetchGameManifest() : null;
   if (served) {
     const have = await readMarker();
@@ -721,7 +862,7 @@ async function boot() {
     }
     try { await useOnboardView(); } catch (err) { console.warn('Keeping current camera settings', err); }
   } else if (!(await readMarker())) {
-    showPicker('Choose your F1 Challenge 99-02 folder to start.');
+    showPicker('Choose your game ZIP or installed folder.');
     return;
   }
   try { await ready(); }

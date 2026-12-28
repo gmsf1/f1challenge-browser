@@ -210,24 +210,27 @@
         <a id="retry" class="hidden" href="./">Return to launcher</a>
         <progress id="progress" class="hidden" max="1" value="0"></progress>
         <div>
+          <label id="pick-zip" class="btn hidden" style="margin-top:16px">Choose game ZIP
+            <input id="archive" type="file" accept=".zip" hidden>
+          </label>
           <label id="pick" class="btn hidden" style="margin-top:16px">Choose game folder
             <input id="folder" type="file" webkitdirectory multiple hidden>
           </label>
           <label id="pick-base" class="btn hidden" style="margin-top:16px">Choose base game .exe
             <input id="base-exe" type="file" hidden>
           </label>
-          <label id="search-base" class="btn secondary hidden" style="margin-top:16px">Search base game folder
+          <label id="search-base" class="btn secondary hidden" style="margin-top:16px">Choose separate base folder
             <input id="base-folder" type="file" webkitdirectory multiple hidden>
           </label>
           <button id="bucket" class="btn secondary" type="button" style="margin-top:12px">Load from my private bucket</button>
         </div>
-        <p id="help" class="hidden small">Choose the installed folder containing the game .exe and Config.ini. Installed cars, tracks and seasons are included. Files stay in this browser on your device.</p>
+        <p id="help" class="hidden small">Choose the complete game ZIP or its extracted folder. Compatible mods load automatically. Files stay on your device.</p>
       </section>
 
       <!-- home: solo or online -->
       <section id="view-home" class="view hidden">
         <h1 class="brand">F1 Challenge 99-02</h1>
-        <p class="tagline">Pick how you want to play.</p>
+        <p class="tagline" id="play-hint">Pick how you want to play.</p>
         <label class="field hidden" id="game-choice" style="margin-bottom:16px">Game or mod
           <select id="game-exe"></select>
         </label>
