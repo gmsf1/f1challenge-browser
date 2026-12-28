@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -32,7 +33,7 @@ uint32_t heap_alloc(uint32_t size, int zero) {
     uint32_t sz = round16(size ? size : 1), a = 0;
     pthread_mutex_lock(&g_heap_lock);
     uint32_t cls = sz / 16;
-    if (cls <= NCLASS && g_free[cls]) {
+    if (cls && cls <= NCLASS && g_free[cls]) {
         a = g_free[cls];
         g_free[cls] = R32(a);
     } else if (cls > NCLASS) {  /* first fit among large free blocks */
@@ -40,12 +41,21 @@ uint32_t heap_alloc(uint32_t size, int zero) {
         while (p && R32(p - 16) < sz) { prev = p; p = R32(p); }
         if (p) {
             a = p;
-            if (prev) W32(prev, R32(p)); else g_free[0] = R32(p);
-            sz = R32(p - 16);
+            uint32_t next = R32(p), spare = R32(p - 16) - sz;
+            /* Keep the unused part of a temporary livery buffer available for the next car. */
+            if (spare > 16 + NCLASS * 16) {
+                uint32_t tail = p + sz + 16;
+                W32(p - 16, sz);
+                W32(tail - 16, spare - 16);
+                W32(tail - 12, 0);
+                W32(tail, next);
+                next = tail;
+            }
+            if (prev) W32(prev, next); else g_free[0] = next;
         }
     }
     if (!a) {
-        if (g_heap_top + 16 + sz > HEAP_HI) {
+        if (!sz || (uint64_t)g_heap_top + 16 + sz > HEAP_HI) {
             pthread_mutex_unlock(&g_heap_lock);
             fprintf(stderr, "guest heap exhausted (%u bytes requested)\n", size);
             abort();
@@ -72,9 +82,25 @@ void heap_free(uint32_t a) {
     W32(a - 12, 0);
     g_live -= R32(a - 16);
     uint32_t cls = R32(a - 16) / 16;
-    if (cls > NCLASS) cls = 0;
-    W32(a, g_free[cls]);
-    g_free[cls] = a;
+    if (cls <= NCLASS) {
+        W32(a, g_free[cls]);
+        g_free[cls] = a;
+    } else {
+        /* Large blocks stay in address order so adjacent frees can coalesce. */
+        uint32_t prev = 0, next = g_free[0];
+        while (next && next < a) { prev = next; next = R32(next); }
+        if (next && a + R32(a - 16) + 16 == next) {
+            W32(a - 16, R32(a - 16) + 16 + R32(next - 16));
+            next = R32(next);
+        }
+        if (prev && prev + R32(prev - 16) + 16 == a) {
+            W32(prev - 16, R32(prev - 16) + 16 + R32(a - 16));
+            W32(prev, next);
+        } else {
+            W32(a, next);
+            if (prev) W32(prev, a); else g_free[0] = a;
+        }
+    }
     pthread_mutex_unlock(&g_heap_lock);
 }
 
@@ -159,8 +185,56 @@ void handle_close(uint32_t h) {
 
 /* ------------------------------------------------------------------ paths */
 
+#ifdef __EMSCRIPTEN__
+/* OPFS directory enumeration crosses workers. Cache complete listings on the game thread only. */
+static unsigned path_generation;
+void paths_changed(void) { __atomic_add_fetch(&path_generation, 1, __ATOMIC_RELEASE); }
+
+static int cached_name(const char *dir, const char *name, char *out, size_t n) {
+    static struct Listing { char dir[1024], names[8192]; unsigned generation; } *cache;
+    if (!cache && !(cache = calloc(64, sizeof *cache))) return -1;
+    static unsigned next;
+    unsigned generation = __atomic_load_n(&path_generation, __ATOMIC_ACQUIRE);
+    struct Listing *list = NULL;
+    for (unsigned i = 0; i < 64; i++) {
+        if (cache[i].generation == generation && !strcmp(dir, cache[i].dir)) { list = &cache[i]; break; }
+    }
+    if (!list) {
+        DIR *d = opendir(dir);
+        if (!d) return -1;
+        list = &cache[next++ % 64];
+        list->dir[0] = 0;
+        size_t used = 0;
+        struct dirent *e;
+        errno = 0;
+        while ((e = readdir(d))) {
+            size_t len = strlen(e->d_name) + 1;
+            if (used + len >= sizeof list->names) { closedir(d); return -1; }
+            memcpy(list->names + used, e->d_name, len);
+            used += len;
+        }
+        int failed = errno;
+        closedir(d);
+        if (failed) return -1;
+        list->names[used] = 0;
+        list->generation = generation;
+        snprintf(list->dir, sizeof list->dir, "%s", dir);
+    }
+    for (const char *p = list->names; *p; p += strlen(p) + 1) {
+        if (!strcasecmp(p, name)) { snprintf(out, n, "%s", p); return 1; }
+    }
+    return 0;
+}
+#endif
+
 /* Finds `name` in directory `dir` ignoring case; writes the real name into `out`. */
 static int find_ci(const char *dir, const char *name, char *out, size_t n) {
+#ifdef __EMSCRIPTEN__
+    if (*dir && on_game_thread()) {
+        int result = cached_name(dir, name, out, n);
+        if (result >= 0) return result;
+    }
+#endif
     DIR *d = opendir(*dir ? dir : ".");
     if (!d) return 0;
     struct dirent *e;

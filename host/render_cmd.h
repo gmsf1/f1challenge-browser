@@ -29,7 +29,7 @@ typedef struct {
 typedef struct PKey { uint32_t blend, src, dst, op, zen, zwrite, zfunc, cull, cmask, topo, ps; } PKey;
 
 enum { CMD_TARGET = 1, CMD_CLEAR, CMD_DRAW, CMD_UPLOAD_TEX, CMD_DESTROY_TEX, CMD_UPLOAD_SURF, CMD_DESTROY_SURF,
-       CMD_READBACK, CMD_PRESENT };
+       CMD_READBACK, CMD_PRESENT, CMD_SHADOW };
 
 typedef struct { uint32_t type, size; } CmdHdr;   /* size includes the header; 8-byte aligned */
 
@@ -49,11 +49,12 @@ typedef struct {
     float minz, maxz;
     uint32_t full_viewport;   /* clear quads: ignore vp, cover the whole target */
     uint32_t slot_kind[4], slot_id[4], samp_key[4];
+    uint32_t vehicle;         /* visible pixels stay sharp in the scene pass */
     uint32_t pixel_shader;    /* empty slots read black (pixel shaders) or white (fixed function) */
     int32_t capture_index;    /* debugging: save the back buffer after this draw (native only); -1 none */
     Uniforms u;
-    uint32_t nverts;
-    /* CVert verts[nverts] follow */
+    uint32_t nverts, nindices;
+    /* CVert verts[nverts], then uint32_t indices[nindices] */
 } CmdDraw;
 
 /* RGBA8 levels follow: for each level, w*h*4 bytes */
@@ -70,6 +71,14 @@ typedef struct { CmdHdr h; uint32_t id, w, h_; } CmdUploadSurf;
 typedef struct { CmdHdr h; uint32_t id, w, h_, fmt, pitch, guest_mem; uint64_t done_ptr; } CmdReadback;
 
 typedef struct { CmdHdr h; uint32_t frame, screenshot; } CmdPresent;
+
+/* Before the HUD. Camera matrices and world-space directional light, followed by
+   view-space float3 positions and triangle indices for nearby moving geometry. */
+typedef struct {
+    CmdHdr h;
+    float view[16], proj[16], light[4], focus;
+    uint32_t shadows, realism, nverts, nindices;
+} CmdShadow;
 
 /* executor entry points */
 void gpu_exec(const CmdHdr *c);              /* native: run one command now */

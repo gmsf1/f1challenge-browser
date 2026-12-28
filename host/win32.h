@@ -71,6 +71,11 @@ extern char g_user_root[1024];   /* host folder for files the game writes outsid
 /* Maps a Windows path from the game to a host path, matching path components case-insensitively.
    Returns 1 if the host path exists. */
 int map_path(const char *guest, char *host, size_t n);
+#ifdef __EMSCRIPTEN__
+void paths_changed(void);
+#else
+static inline void paths_changed(void) {}
+#endif
 
 /* ------------------------------------------------------------------ threads */
 

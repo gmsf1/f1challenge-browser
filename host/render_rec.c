@@ -4,8 +4,10 @@
  * lists, running vertex shaders, converting changed textures to RGBA, building uniforms and pipeline
  * keys - and emitting self-contained commands for the executor (render_wgpu.c). Natively every
  * command runs immediately; in the browser commands are queued per frame for the page's thread. */
+#include "win32.h"
 #include "render.h"
 #include "render_cmd.h"
+#include "car_shadow.h"
 #include "vshader.h"
 
 #include <math.h>
@@ -124,8 +126,84 @@ static int want_screenshot(uint32_t frame) {
 /* ------------------------------------------------------------------ render target tracking */
 
 static CmdTarget g_last_target;   /* zero: back buffer, not yet sent */
+static CmdTarget g_scene_target;
+
+/* ------------------------------------------------------------------ screen-space shadows (see CmdShadow)
+ * The game draws the world with a few perspective projections (the cars and the cockpit have their own); the one most depth-writing draws used
+ * is the scene camera. The shadow pass is sent before the first pre-transformed (2D) draw that follows the scene, so the HUD is not shaded. */
+static struct { float view[16], proj[16], light[4]; uint32_t n; } g_pj[4];
+static int g_npj, g_shadow_sent;
+static CarShadow *g_car;
+
+volatile int g_rtshadow = -1;   /* -1: not read yet (RC_RTSHADOW); disabled in the browser */
+static int g_realism;
+static int realism_on(void) { return __atomic_load_n(&g_realism, __ATOMIC_RELAXED); }
+static int rtshadow_on(void) {
+    if (g_rtshadow < 0) { const char *e = getenv("RC_RTSHADOW"); g_rtshadow = e && *e && *e != '0'; }
+    return g_rtshadow;
+}
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+EMSCRIPTEN_KEEPALIVE void rc_rtshadow(int on) { g_rtshadow = on != 0; }
+EMSCRIPTEN_KEEPALIVE void rc_realism(int on) { __atomic_store_n(&g_realism, on != 0, __ATOMIC_RELAXED); }
+#endif
+
+static void scene_note(const DevState *st) {
+    const float *p = st->transform[3];
+    if (fabsf(p[11] - 1.f) > 1e-3f || fabsf(p[15]) > 1e-3f) return;   /* not a perspective projection */
+    int f = -1;
+    for (int i = 0; i < g_npj; i++) if (g_pj[i].proj[10] == p[10] && g_pj[i].proj[14] == p[14] && g_pj[i].proj[0] == p[0]) f = i;
+    if (f < 0) {
+        if (g_npj < 4) f = g_npj++;
+        else {
+            f = 0;
+            for (int i = 1; i < g_npj; i++) if (g_pj[i].n < g_pj[f].n) f = i;
+        }
+        g_pj[f].n = 0;
+        g_pj[f].light[3] = 0.f;
+        memcpy(g_pj[f].proj, p, sizeof g_pj[f].proj);
+    }
+    g_pj[f].n++;
+    memcpy(g_pj[f].view, st->transform[2], sizeof g_pj[f].view);
+
+    for (int i = 0; i < 8; i++) {
+        const uint32_t *lt = (const uint32_t *)st->light[i];
+        if (st->light_enabled[i] && lt[0] == 3 /* D3DLIGHT_DIRECTIONAL */) {
+            memcpy(g_pj[f].light, (const float *)st->light[i] + 16, 12);   /* Direction */
+            g_pj[f].light[3] = 1.f;
+            break;
+        }
+    }
+}
+
+static void shadow_before_2d(void) {
+    if (g_shadow_sent || !g_npj) return;
+    int b = 0;
+    for (int i = 1; i < g_npj; i++) if (g_pj[i].n > g_pj[b].n) b = i;
+    if (g_pj[b].n < 50) return;   /* menus and the pit-garage preview draw a few dozen */
+    g_shadow_sent = 1;
+    size_t vb = g_car ? g_car->nv * sizeof *g_car->pos : 0;
+    size_t ib = g_car ? g_car->ni * sizeof *g_car->idx : 0;
+    CmdShadow *c = cmd_alloc(CMD_SHADOW, sizeof *c + vb + ib);
+    if (ib) {
+        c->nverts = g_car->nv; c->nindices = g_car->ni;
+        c->focus = fmaxf(4.f, g_car->nearest + 2.f);
+        memcpy(c + 1, g_car->pos, vb);
+        memcpy((uint8_t *)(c + 1) + vb, g_car->idx, ib);
+    }
+    c->shadows = rtshadow_on();
+    c->realism = realism_on();
+    memcpy(c->view, g_pj[b].view, sizeof c->view); memcpy(c->proj, g_pj[b].proj, sizeof c->proj); memcpy(c->light, g_pj[b].light, sizeof c->light);
+    cmd_end();
+}
 static int g_target_sent;
 static uint32_t g_tgt_lw, g_tgt_lh;
+
+static void send_target(const CmdTarget *t) {
+    CmdTarget *c = cmd_alloc(CMD_TARGET, sizeof *c);
+    memcpy(&c->color_id, &t->color_id, sizeof *t - sizeof t->h);
+    cmd_end();
+}
 
 static void select_target(Device *d) {
     const DevState *st = &d->st;
@@ -141,9 +219,8 @@ static void select_target(Device *d) {
     if (g_snap_detail)
         fprintf(stderr, "[target] color %u (%ux%u, logical %ux%u) depth %u\n", t.color_id, t.color_w, t.color_h, t.lw, t.lh,
                 t.depth_id);
-    CmdTarget *c = cmd_alloc(CMD_TARGET, sizeof *c);
-    memcpy(&c->color_id, &t.color_id, sizeof t - sizeof t.h);
-    cmd_end();
+    if (!t.color_id) g_scene_target = t;
+    send_target(&t);
     g_last_target = t;
     g_target_sent = 1;
 }
@@ -362,9 +439,14 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
     case 4: topo = TOPO_TRIANGLES; for (uint32_t i = 0; i < 3 * prim_count; i++) idx[n++] = IDX(i); break;
     case 5: topo = TOPO_TRIANGLES;
         for (uint32_t i = 0; i < prim_count; i++) {
-            if (i & 1) { idx[n++] = IDX(i + 1); idx[n++] = IDX(i); idx[n++] = IDX(i + 2); }
-            else { idx[n++] = IDX(i); idx[n++] = IDX(i + 1); idx[n++] = IDX(i + 2); }
+            uint32_t a = IDX(i), b = IDX(i + 1), c = IDX(i + 2);
+            /* Skip strip connectors before copying indices into either render pass. */
+            if (a == b || b == c || c == a) continue;
+            idx[n++] = i & 1 ? b : a;
+            idx[n++] = i & 1 ? a : b;
+            idx[n++] = c;
         }
+        if (!n) { free(idx); return; }
         break;
     case 6: topo = TOPO_TRIANGLES;
         for (uint32_t i = 0; i < prim_count; i++) { idx[n++] = IDX(0); idx[n++] = IDX(i + 1); idx[n++] = IDX(i + 2); }
@@ -379,9 +461,25 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
         if (t && t->type == RT_TEXTURE && !(t->usage & 1)) sync_texture(d, t);
     }
 
-    CmdDraw *c = cmd_alloc(CMD_DRAW, sizeof *c + (size_t)n * sizeof(CVert));
+    /* Garage preview renders into only part of the menu and leaves stale depth elsewhere. */
+    int main_view = !g_last_target.color_id && !st->viewport.x && !st->viewport.y &&
+                    (!st->viewport.w || st->viewport.w == g_tgt_lw) &&
+                    (!st->viewport.h || st->viewport.h == g_tgt_lh);
+    if ((rtshadow_on() || realism_on()) && L.pos_type == 0x4 && main_view) shadow_before_2d();
+    /* Keep shared vertices on indexed meshes. Sparse ranges still use a flat list. */
+    uint32_t lo = UINT32_MAX, hi = 0;
+    for (uint32_t i = 0; i < n; i++) { if (idx[i] < lo) lo = idx[i]; if (idx[i] > hi) hi = idx[i]; }
+    uint32_t range = hi - lo + 1;
+    int indexed = range && range < n - n / 10;
+    uint32_t nv = indexed ? range : n;
+    CmdDraw *c = cmd_alloc(CMD_DRAW, sizeof *c + (size_t)nv * sizeof(CVert) + (indexed ? (size_t)n * 4 : 0));
     CVert *cv = (CVert *)(c + 1);
-    c->nverts = n;
+    c->nverts = nv;
+    if (indexed) {
+        c->nindices = n;
+        uint32_t *out = (uint32_t *)(cv + nv);
+        for (uint32_t i = 0; i < n; i++) out[i] = idx[i] - lo;
+    }
     c->capture_index = g_snap_detail ? (int32_t)(g_f_drawn - 1) : -1;
     if (sh) {
         VsStreams vss;
@@ -396,26 +494,19 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
         mat_mul(st->transform[256], st->transform[2], wv);
         mat_mul(wv, st->transform[3], ff_mvp);
         vss.ff_mvp = ff_mvp;
-        /* run the shader once per distinct vertex: over the referenced range when it is compact */
-        uint32_t lo = 0xFFFFFFFFu, hi = 0;
-        for (uint32_t i = 0; i < n; i++) { if (idx[i] < lo) lo = idx[i]; if (idx[i] > hi) hi = idx[i]; }
-        uint32_t range = n ? hi - lo + 1 : 0;
-        int use_range = range <= 2 * n + 64;
-        CVert *tmp = use_range ? malloc(sizeof(CVert) * (range ? range : 1)) : NULL;
-        for (uint32_t i = 0; i < (use_range ? range : n); i++) {
+        for (uint32_t i = 0; i < nv; i++) {
             VsOut o;
             extern int vs_trace;
             vs_trace = g_snap_detail && i == 0 && st->vs == g_trace_vs;
-            vs_run(sh, (const float (*)[4])st->vs_const, &vss, use_range ? lo + i : idx[i], &o);
+            vs_run(sh, (const float (*)[4])st->vs_const, &vss, indexed ? lo + i : idx[i], &o);
             vs_trace = 0;
-            CVert *v = use_range ? &tmp[i] : &cv[i];
+            CVert *v = &cv[i];
             v->x = o.pos[0]; v->y = o.pos[1]; v->z = o.pos[2]; v->w = o.pos[3];
             v->diffuse = pack_color(o.d0); v->specular = pack_color(o.d1);
             memcpy(v->tc, o.tex, sizeof v->tc);
         }
-        if (use_range) { for (uint32_t i = 0; i < n; i++) cv[i] = tmp[idx[i] - lo]; free(tmp); }
     } else {
-        for (uint32_t i = 0; i < n; i++) convert_vertex(vb + (size_t)idx[i] * stride, &L, &cv[i]);
+        for (uint32_t i = 0; i < nv; i++) convert_vertex(vb + (size_t)(indexed ? lo + i : idx[i]) * stride, &L, &cv[i]);
     }
     free(idx);
 
@@ -436,6 +527,13 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
         float wv[16];
         mat_mul(st->transform[256], st->transform[2], wv);    /* WORLD * VIEW */
         mat_mul(wv, st->transform[3], u->mvp);                /* * PROJECTION */
+        if (realism_on() && !rtshadow_on() && !g_shadow_sent && main_view &&
+            topo == TOPO_TRIANGLES && st->rs[7] && st->rs[14] && st->depth_stencil &&
+            fabsf(st->transform[3][11] - 1.f) < 1e-3f) {
+            c->vehicle = car_mesh(cv);
+            if (!g_car) g_car = calloc(1, sizeof *g_car);
+            if (g_car) car_shadow_add(g_car, wv, c);
+        }
     }
     u->vp[0] = (float)st->viewport.x; u->vp[1] = (float)st->viewport.y;
     u->vp[2] = (float)(st->viewport.w ? st->viewport.w : g_tgt_lw);
@@ -477,6 +575,7 @@ static void rec_draw_impl(Device *d, uint32_t prim, uint32_t prim_count, uint32_
        2 is "cull front" and 3 "cull back": pipeline_for() maps the values as they are */
     { static int nocull = -1; if (nocull < 0) nocull = getenv("RC_NO_CULL") != NULL; if (nocull) k.cull = 1; }   /* debug: show culled faces */
     c->key = k;
+    if ((rtshadow_on() || realism_on()) && k.zen && k.zwrite && L.pos_type != 0x4 && main_view) scene_note(st);
     c->vp[0] = (float)st->viewport.x; c->vp[1] = (float)st->viewport.y;
     c->vp[2] = (float)(st->viewport.w ? st->viewport.w : g_tgt_lw);
     c->vp[3] = (float)(st->viewport.h ? st->viewport.h : g_tgt_lh);
@@ -498,8 +597,31 @@ static int rec_init(Device *d) {
 }
 
 static void rec_present_impl(Device *d) {
+    /* Without a HUD the frame can end on a mirror texture. Restore the main depth target. */
+    if (!g_shadow_sent && g_npj && (realism_on() || rtshadow_on())) {
+        if (g_last_target.color_id) send_target(&g_scene_target);
+        shadow_before_2d();
+    }
+#ifdef PROFILE_MAX_DETAIL
+    {
+        static const struct { uint32_t addr, val; } md[] = PROFILE_MAX_DETAIL;
+        static int enabled = -1;
+        if (enabled < 0) { const char *e = getenv("RC_MAXDETAIL"); enabled = !e || strcmp(e, "0"); }
+        if (enabled) for (size_t i = 0; i < sizeof md / sizeof md[0]; i++) *(uint32_t *)HP(md[i].addr) = md[i].val;
+    }
+#endif
+#ifdef PROFILE_GAME_SHADOWS
+    {   /* Hold the stock shadow level at zero during either replacement pass. */
+        static int held; static uint32_t saved;
+        uint32_t *lvl = (uint32_t *)HP(PROFILE_GAME_SHADOWS);
+        if (rtshadow_on() || realism_on()) { if (!held) { saved = *lvl; held = 1; LOG("[shadows] the game's own shadow level was %u: held at 0 while replacement shadows are on\n", saved); } *lvl = 0; }
+        else if (held) { *lvl = saved; held = 0; }
+    }
+#endif
     CmdPresent *c = cmd_alloc(CMD_PRESENT, sizeof *c);
     c->frame = d->frame;
+    g_npj = 0; g_shadow_sent = 0;
+    if (g_car) g_car->nv = g_car->ni = 0;
     c->screenshot = (uint32_t)want_screenshot(d->frame);
     cmd_end();
     cmd_flush(1);

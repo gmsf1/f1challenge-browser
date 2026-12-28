@@ -123,12 +123,19 @@
   /* fullscreen: the stage fills the screen and the game letterboxes itself inside the canvas */
   #stage:fullscreen { width: 100vw; height: 100vh; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
   #stage:-webkit-full-screen { width: 100vw; height: 100vh; aspect-ratio: auto; border-radius: 0; }
-  #fs { position: absolute; right: 12px; bottom: 12px; z-index: 2; width: 40px; height: 40px; display: grid; place-items: center;
+  #game-tools { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2;
+    display: flex; gap: 12px; pointer-events: none; }
+  /* Keep the wider local toolbar above the game’s bottom menu row. */
+  #game-tools:has(#fx:not(.hidden)) { bottom: 10%; }
+  #game-tools button { width: 40px; height: 40px; display: grid; place-items: center;
     padding: 0; border: 1px solid rgba(255, 255, 255, .18); border-radius: 10px; background: rgba(0, 0, 0, .55); color: #fff;
     backdrop-filter: blur(4px); opacity: 0; transition: opacity .25s ease; }
-  #fs svg { width: 20px; height: 20px; }
-  #stage.awake #fs, #fs:focus-visible { opacity: 1; }
-  #fs:hover { background: rgba(0, 0, 0, .75); }
+  #stage.awake #game-tools button, #game-tools button:focus-visible { pointer-events: auto; opacity: 1; }
+  #game-tools button.on { background: rgba(230, 40, 30, .75); border-color: rgba(255, 255, 255, .5); }
+  #game-tools svg { width: 20px; height: 20px; }
+  #game-tools button:hover { background: rgba(0, 0, 0, .75); }
+  #game-tools button.on:hover { background: rgba(230, 40, 30, .9); }
+  #game-tools #fx { width: auto; padding: 0 12px; font: italic 750 12px system-ui, sans-serif; }
   #fstip { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2; padding: 6px 14px; border-radius: 99px;
     background: rgba(0, 0, 0, .65); color: #fff; font-size: 13px; pointer-events: none; transition: opacity .4s ease; }
   kbd { font: 600 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6px; border-radius: 5px;
@@ -182,32 +189,51 @@
   <div id="stage">
     <canvas id="canvas" width="1024" height="768" tabindex="0"></canvas>
     <div id="netstatus" class="hidden"></div>
-    <button id="fs" title="Fullscreen (Alt+Enter)" aria-label="Toggle fullscreen">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path id="fs-icon" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
-    </button>
+    <div id="game-tools">
+      <button id="cam" title="Cycle the cockpit cameras (Insert)" aria-label="Cycle cockpit cameras">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.5" y="7" width="13" height="10" rx="2"/><path d="M15.5 11l6-3.5v9l-6-3.5"/></svg>
+      </button>
+      <button id="fx" class="hidden" title="Toggle remastered graphics">Remastered</button>
+      <button id="fs" title="Fullscreen (Alt+Enter)" aria-label="Toggle fullscreen">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path id="fs-icon" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      </button>
+    </div>
     <div id="fstip" class="hidden">Press <kbd>Alt</kbd> + <kbd>Enter</kbd> for fullscreen</div>
     <div id="panel">
 
       <!-- loading: browser checks, the first-visit download, errors -->
       <section id="view-loading" class="view">
         <h1 class="brand">F1 Challenge 99-02</h1>
-        <p id="status">Checking your browser…</p>
+        <p id="status" role="status">Checking your browser…</p>
+        <a id="retry" class="hidden" href="./">Return to launcher</a>
         <progress id="progress" class="hidden" max="1" value="0"></progress>
         <div>
+          <label id="pick-zip" class="btn hidden" style="margin-top:16px">Choose game ZIP
+            <input id="archive" type="file" accept=".zip" hidden>
+          </label>
           <label id="pick" class="btn hidden" style="margin-top:16px">Choose game folder
             <input id="folder" type="file" webkitdirectory multiple hidden>
           </label>
+          <label id="pick-base" class="btn hidden" style="margin-top:16px">Choose base game .exe
+            <input id="base-exe" type="file" hidden>
+          </label>
+          <label id="search-base" class="btn secondary hidden" style="margin-top:16px">Choose separate base folder
+            <input id="base-folder" type="file" webkitdirectory multiple hidden>
+          </label>
           <button id="bucket" class="btn secondary" type="button" style="margin-top:12px">Load from my private bucket</button>
         </div>
-        <p id="help" class="hidden small">Pick your F1 Challenge 99-02 folder: the one that holds the game executable and its data folders. It is copied
-          into this browser's private storage once and never leaves your computer.</p>
+        <p id="help" class="hidden small">Choose the complete game ZIP or its extracted folder. Compatible mods load automatically. Files stay on your device.</p>
       </section>
 
       <!-- home: solo or online -->
       <section id="view-home" class="view hidden">
         <h1 class="brand">F1 Challenge 99-02</h1>
-        <p class="tagline">Pick how you want to play.</p>
+        <p class="tagline" id="play-hint">Pick how you want to play.</p>
+        <label class="field hidden" id="game-choice" style="margin-bottom:16px">Game or mod
+          <select id="game-exe"></select>
+        </label>
         <div class="choices">
           <button id="play" class="choice">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -349,6 +375,8 @@
     <div class="row"><span class="label">Brake bias (F / R)</span><div class="keys"><kbd>[</kbd><kbd>]</kbd></div></div>
     <h3>Camera and session</h3>
     <div class="row"><span class="label">Look left / right</span><div class="keys"><kbd>V</kbd><kbd>N</kbd></div></div>
+    <div class="row"><span class="label">Cockpit camera</span><div class="keys"><kbd>Insert</kbd> or the camera button</div></div>
+    <div class="row"><span class="label">Onboard cameras (no HUD)</span><div class="keys"><kbd>Home</kbd> or <kbd>Fn</kbd> + <kbd>←</kbd></div></div>
     <div class="row"><span class="label">Look behind</span><div class="keys"><kbd>B</kbd></div></div>
     <div class="row"><span class="label">Instant replay</span><div class="keys"><kbd>R</kbd></div></div>
     <div class="row"><span class="label">Restart race</span><div class="keys"><kbd>Y</kbd></div></div>
