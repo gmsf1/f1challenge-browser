@@ -95,47 +95,64 @@ async function gameExecutables(files) {
   return names.sort();
 }
 
-async function installedFiles() {
+async function installedFiles(dir, nested = false) {
   const files = [];
-  for await (const [dest, h] of (await gameDir(false)).entries()) {
+  for await (const [dest, h] of dir.entries()) {
     if (h.kind === 'file') files.push({ dest, get: () => h.getFile(), handle: h });
+    else if (nested) files.push(...await installedFiles(h, true));
   }
   return files;
 }
 
+// Inspect only executable headers. Prefer the base game over a compatible mod variant.
+async function findBase(files) {
+  const candidates = files.filter(f => /\.exe$/i.test(f.dest));
+  const stock = f => /(^|\/)f1 challenge 99-02\.exe$/i.test(f.dest);
+  candidates.sort((a, b) => stock(b) - stock(a));
+  for (const candidate of candidates) {
+    const file = await candidate.get();
+    if (await isGame(file)) return file;
+  }
+}
+
 function chooseBase() {
-  status('This mod uses a different Windows executable. Select F1 Challenge 99-02.exe from your base installation to run the mod’s data.');
+  status('The mod needs a compatible base game. Choose its .exe or select the installed F1 Challenge 99-02 folder to search it automatically.');
+  $('help').classList.add('hidden');
   $('retry').href = '?choose=1';
   $('retry').textContent = 'Choose another game folder';
-  $('pick-base').classList.remove('hidden');
-  $('retry').classList.remove('hidden');
+  const controls = [$('pick-base'), $('search-base'), $('retry')];
+  for (const el of controls) el.classList.remove('hidden');
   return new Promise((resolve, reject) => {
-    $('base-exe').onchange = async (e) => {
-      const file = e.target.files[0];
-      e.target.value = '';
-      if (!file) return;
+    const check = async (e) => {
+      const input = e.target;
+      if (!input.files.length) return;
+      status('Looking for a compatible game executable…');
       try {
-        if (!await isGame(file)) {
-          status('This file does not match the browser engine. Select a compatible F1 Challenge 99-02 v1.0.2.6 executable.');
+        const file = await findBase([...input.files].map(f => ({ dest: f.name, get: () => f })));
+        if (!file) {
+          status('No match found. Choose your F1 Challenge 99-02 v1.0.2.6 base game, even if the file was renamed.');
           return;
         }
+        status('Base game found. Preparing the mod…');
         resolve(file);
       } catch (err) { reject(err); }
-      $('pick-base').classList.add('hidden');
-      $('retry').classList.add('hidden');
+      finally { input.value = ''; }
+      for (const el of controls) el.classList.add('hidden');
       $('retry').href = './';
       $('retry').textContent = 'Return to launcher';
     };
+    $('base-exe').onchange = $('base-folder').onchange = check;
   });
 }
 
-// Reuse the player's previous engine before replacing the browser's data folder.
-async function baseGame() {
+// Snapshot the previous engine before replacing the browser's imported folder.
+async function baseGame(files) {
+  const nested = await findBase(files.filter(f => f.dest.includes('/')));
+  if (nested) return nested;
   if (await readMarker()) {
-    const files = await installedFiles();
-    const games = await gameExecutables(files);
-    const name = games.find(n => /^f1 challenge 99-02\.exe$/i.test(n)) || (games.length === 1 && games[0]);
-    if (name) return new Blob([await (await files.find(f => f.dest === name).get()).arrayBuffer()]);
+    const dir = await gameDir(false);
+    const file = await findBase(await installedFiles(dir)) || await findBase(await installedFiles(dir, true));
+    if (file) return new Blob([await file.arrayBuffer()]);
   }
   return chooseBase();
 }
@@ -216,7 +233,7 @@ async function copyIn(all) {
     throw new Error('Choose the installed game folder containing Config.ini and Options. Install loose mod files into a game copy first.');
   }
   const games = await gameExecutables(list);
-  const base = games.length ? null : await baseGame();
+  const base = games.length ? null : await baseGame(all);
   const root = await navigator.storage.getDirectory();
   try { await root.removeEntry(OPFS_DIR, { recursive: true }); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
   await navigator.storage.persist?.();
@@ -624,13 +641,14 @@ async function boot() {
     ($('np-code').value ? $('np-join') : $('np-name')).focus();
   };
   const ready = async () => {
-    const files = await installedFiles();
+    const dir = await gameDir(false);
+    const files = await installedFiles(dir);
     const config = files.find(f => /^config\.ini$/i.test(f.dest));
     if (!config) throw new Error('Config.ini is missing. Choose the complete installed game folder.');
     const games = await gameExecutables(files);
     if (!games.length) {
-      const base = await chooseBase();
-      await writeFile(await (await gameDir(false)).getFileHandle('rc-base.exe', { create: true }), base);
+      const base = await findBase(await installedFiles(dir, true)) || await chooseBase();
+      await writeFile(await dir.getFileHandle('rc-base.exe', { create: true }), base);
       games.push('rc-base.exe');
     }
     await configureVideo(config.handle);

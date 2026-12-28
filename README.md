@@ -22,7 +22,7 @@ You need a *readable* exe (the retail one is SafeDisc-encrypted; this project do
 
 Open [the launcher](https://f1challenge.pages.dev/) in a WebGPU browser. Select the installed game or mod folder containing `Config.ini`, `Options` and the season data. Extract archives and install loose add-ons into a copy of the game first. Changing folders replaces the browser's imported copy, including local saves inside it. Files in the selected folder stay untouched.
 
-The launcher checks top-level executables by their Windows headers, even if renamed. Choose from **Game or mod** when several match. For a mod with its own Windows launcher, the browser reuses a compatible installed base or asks for your F1 Challenge 99-02 v1.0.2.6 game executable. It loads the mod's data and updates the graphics adapter ID in the browser copy. Native DLLs and changes to the Windows engine do not carry over. Use matching mod versions for multiplayer.
+The launcher checks executables by their Windows headers, even if renamed. Choose from **Game or mod** when several top-level files match. If none match, the launcher searches the selected folder's subfolders and the previous browser install. If prompted, select **Search base game folder** and choose your installed F1 Challenge 99-02 v1.0.2.6 folder, or choose the compatible game executable directly. The browser loads the mod's data and updates the graphics adapter ID in its private copy. Native DLLs and changes to the Windows engine do not carry over. Use matching mod versions for multiplayer.
 
 ## Run locally
 
