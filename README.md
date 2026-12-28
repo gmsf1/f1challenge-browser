@@ -18,6 +18,14 @@ You need a *readable* exe (the retail one is SafeDisc-encrypted; this project do
 (extract it over the install; keep the corrected `Config.ini`: `CIRCUITS\`, `AUDIO\VEHICLE\`, `REPLAYS\`,
 `VIDEOGUID=D7B71E3E-4212-11CF-077A-9A2106C2CB35`). Menus: click ✓ on Test Day, pick a circuit, ✓ again, then the drive flag.
 
+## Playing an installed mod
+
+Open [the launcher](https://f1challenge.pages.dev/) in a WebGPU browser. Select **Choose game ZIP** for a complete game archive, or **Choose game folder** for an installation containing `Config.ini`, `Options` and season data. The tested F1 Challenge 2026 release works unchanged with either option. Install loose add-ons into a game copy first. Files stay on your device.
+
+ZIPs use temporary storage. Folders do too when they exceed the browser quota or are larger than 2 GiB without persistent storage. Large read-only assets load on demand. Keep the tab open and the source available. Reopening a temporary session requires picking the source again and resets that session's saves. A full folder import replaces the browser's installed copy, including its local saves. InPrivate storage is separate and temporary.
+
+The launcher checks Windows headers and recognizes compatible engine and menu layouts even if the executable was renamed. If several match, use **Game or mod**. For other mod versions the launcher checks subfolders and the browser's previous installation, then asks for a separate v1.0.2.6 installation if needed. The browser loads the mod's data and updates the graphics adapter ID in its private copy. Native DLLs and changes to the Windows engine do not carry over. Use matching mod versions for multiplayer.
+
 ## Run locally
 
 With Python 3 and the browser build in `build_web/www`, double-click `Start.command` on macOS or run `./start.sh` on Linux. If you built the [all-car remaster](#all-car-remaster), the script opens it at `http://localhost:8010/` so its browser storage stays separate from the Toyota preview. Otherwise it opens `http://localhost:8007/` and you can use **Choose game folder** on the first visit. Press Ctrl+C in the terminal to stop the server.
@@ -95,7 +103,7 @@ together over the relay has not been tested yet.
 ## Hosted demo
 [Play on Cloudflare Pages](https://f1challenge.pages.dev/). Choose your local game folder, then select **Play LAN Multiplayer** and enter the same room name on both browsers. Pages forwards the WebSocket to the existing relay through a service binding.
 
-Deploy the Pages build with `PROFILE=host/profile.f1c.h ./build_web.sh`, then `./cloud/prepare.sh`, then `../site/node_modules/.bin/wrangler pages deploy --branch main --force` from `cloud/pages`. The Pages project needs a Worker named `f1challenge-relay` in the same Cloudflare account.
+Install the ZIP reader with `npm ci --prefix cloud/site` before serving locally or preparing a release. Deploy the Pages build with `PROFILE=host/profile.f1c.h ./build_web.sh`, then `./cloud/prepare.sh`, then `../site/node_modules/.bin/wrangler pages deploy --branch main --force` from `cloud/pages`. The Pages project needs a Worker named `f1challenge-relay` in the same Cloudflare account.
 
 The page and the wasm build run as a static site on Cloudflare Workers (`cloud/site`, served at `https://f1challenge.<your-subdomain>.workers.dev`). Visitors pick their own game folder, which
 is copied into their browser's private storage and never uploaded. The Multiplayer screen defaults to the hosted relay, a Worker with one Durable Object per room.

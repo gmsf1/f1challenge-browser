@@ -100,6 +100,33 @@ int main(int argc, char **argv) {
     char exe[1100];
     snprintf(exe, sizeof exe, "%s/%s", g_game_root, getenv("RC_EXE") ? getenv("RC_EXE") : PROFILE_EXE);
     if (load_image(exe, &g_img)) return 1;
+#ifdef PROFILE_GAME_ENTRY
+    /* The extended garage layout moves both the control names and their
+       dispatch table. Ignore controls implemented only by Windows plug-ins. */
+    if (R32(0x5c7510u) == 0 && R32(0x8d80e0u) == 0x5cc1b8u && R32(0x8d89c0u) == 0x480671u) {
+        for (int i = 0; i < 509; ++i) {
+            uint32_t target = R32(0x8d89c0u + 4 * i);
+            W32(0x484cfcu + 4 * i, target >= 0x47fe9eu && target <= 0x484cebu ? target : 0x484cebu);
+        }
+        memcpy(HP(0x5c7510u), HP(0x8d80e0u), 509 * sizeof(uint32_t));
+        for (int i = 0; i < 7; ++i)
+            snprintf((char *)HP(0x5d5850u + 16 * i), 16, "Gear%dSetting", 7 - i);
+        strcpy((char *)HP(0x5d58c0u), "ForwardGears");
+        strcpy((char *)HP(0x5d58d0u), "GearFile");
+        strcpy((char *)HP(0x5d58dcu), "FRONT");
+        strcpy((char *)HP(0x5d58e4u), "FOUR");
+        strcpy((char *)HP(0x5d58ecu), "REAR");
+        strcpy((char *)HP(0x5c7094u), "Nose");
+        strcpy((char *)HP(0x5c709cu), "Cockpit");
+        strcpy((char *)HP(0x5c70a4u), "TV Cockpit");
+        strcpy((char *)HP(0x5c70b0u), "LAN");
+        strcpy((char *)HP(0x5c70b4u), "Cable/DSL");
+        strcpy((char *)HP(0x5c70c0u), "ISDN");
+        strcpy((char *)HP(0x5c70c8u), "Modem 56K");
+    }
+    if (R32(0x5c7510u) == 0x5cc1b8u && R32(0x484cfcu) == 0x480671u)
+        g_img.entry = PROFILE_GAME_ENTRY;
+#endif
     register_all_functions();
     PROFILE_POKES;
     fprintf(stderr, "loaded %s: %u imports, %u of them implemented\n", exe, g_img.num_imports, n);
