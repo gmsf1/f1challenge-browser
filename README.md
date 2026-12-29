@@ -52,7 +52,7 @@ You’ll need your own copy of **F1 Challenge ’99–’02** and a WebGPU brows
 | Shift up / down | <kbd>A</kbd> <kbd>Z</kbd> | Clutch | <kbd>Q</kbd> |
 | Look left / right | <kbd>V</kbd> <kbd>N</kbd> | Look behind | <kbd>B</kbd> |
 | Request a pit stop | <kbd>S</kbd> | Cycle LCD | <kbd>Enter</kbd> |
-| Cycle cockpit views | <kbd>Insert</kbd> or camera button | Onboard views | <kbd>Home</kbd> |
+| Cycle cockpit views | <kbd>X</kbd>, <kbd>Insert</kbd> or camera button | Onboard views | <kbd>Home</kbd> |
 | Pause / resume | <kbd>P</kbd> | Instant replay | <kbd>R</kbd> |
 | Back / pause menu | <kbd>Esc</kbd> | Fullscreen | <kbd>Alt</kbd> + <kbd>Enter</kbd> |
 

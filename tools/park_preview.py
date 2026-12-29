@@ -1,4 +1,4 @@
-"""Build a separate Albert Park and 2002 grid preview."""
+"""Build a separate Albert Park and 1999–2002 grid preview."""
 
 import argparse
 import hashlib
@@ -12,8 +12,8 @@ from pathlib import Path
 
 import mas
 import numpy as np
-from car_mesh import pack_part, triangles
-from grid_2002 import CONTROLS, paint
+from car_mesh import mclaren_nose, pack_part, triangles
+from grid_2002 import CONTROLS, EARLY_CONTROLS, paint
 from PIL import Image, ImageDraw, ImageFilter
 
 
@@ -142,9 +142,9 @@ def tree(raw):
     return remodel(raw, 0, model)
 
 
-def steering(v, faces, team):
+def steering(v, faces, team, controls):
     verts = list(v)
-    buttons, dials = CONTROLS[team]
+    buttons, dials = controls
     # Intersect the control centres with the frontmost face. Some wheels map both
     # sides onto the same bitmap, and the Sauber reverses the horizontal axis.
     surface = v[np.asarray(faces)]
@@ -410,10 +410,14 @@ def soften_paint(raw, strength):
         if raw.startswith(b"CUBE_MTS_4.10"):
             colors = offset + 36
         else:
-            layers = struct.unpack_from("<I", raw, offset + 72)[0]
+            # F2000 shadow wings have a second diffuse texture slot.
+            slots = struct.unpack_from("<I", raw, offset + 32)[0]
+            if slots not in (1, 2):
+                raise ValueError("Unknown MTS texture layout")
+            layers = struct.unpack_from("<I", raw, offset + 40 + 32 * slots)[0]
             if layers not in (0, 1):
                 raise ValueError("Unknown MTS environment map layout")
-            colors = offset + 80 + 32 * layers
+            colors = offset + 48 + 32 * (slots + layers)
         spec = colors + 32
         if spec + 12 > end or struct.unpack_from("<3f", raw, spec) != (1, 1, 1):
             raise ValueError("Expected stock body and wing specular colours")
@@ -422,7 +426,8 @@ def soften_paint(raw, strength):
 
 
 def upgrade_team(source, dest):
-    team = source.parts[-3]
+    team, chassis = source.parts[-3:-1]
+    wheel_part = int(team == "Ferrari" or (team == "Sauber" and not chassis.startswith("2002_")))
     drivers = sorted(p for p in source.parent.iterdir() if p.suffix.lower() == ".veh")
     if len(drivers) != 2:
         raise ValueError(f"Expected two cars in {source}")
@@ -432,18 +437,23 @@ def upgrade_team(source, dest):
         livery = re.search(r'^DefaultLivery\s*=\s*"([^"]+)"', config, re.IGNORECASE | re.MULTILINE)
         model = re.search(r"^GenString\s*=\s*(\w{4})", config, re.IGNORECASE | re.MULTILINE)
         if not livery or not model:
-            raise ValueError(f"Missing 2002 livery or mesh in {driver}")
+            raise ValueError(f"Missing livery or mesh in {driver}")
         name = livery[1].upper()
         model = model[1].upper()
-        edits[name + ".BMP"] = bodywork if team == "Toyota" else lambda raw: bitmap(paint(raw, team, False))
+        edits[name + ".BMP"] = (
+            bodywork if team == "Toyota" else lambda raw: bitmap(paint(raw, team, chassis, False))
+        )
         edits[name + "WING.BMP"] = lambda raw: bitmap(
             toyota_paint(Image.open(io.BytesIO(raw)).convert("RGB"))
             if team == "Toyota"
-            else paint(raw, team, True)
+            else paint(raw, team, chassis, True)
         )
-        edits[model + "SWA.MTS"] = lambda raw: remodel(
-            raw, int(team == "Ferrari"), lambda v, f: steering(v, f, team)
+        controls = CONTROLS if chassis.startswith("2002_") or name == "HAKKINEN" else EARLY_CONTROLS
+        edits[model + "SWA.MTS"] = lambda raw, layout=controls[team]: remodel(
+            raw, wheel_part, lambda v, f: steering(v, f, team, layout)
         )
+        if team == "McLaren":
+            edits[model + "VA.MTS"] = edits[model + "CPIT.MTS"] = mclaren_nose
     if sum(key.endswith("SWA.MTS") for key in edits) != 2:
         raise ValueError(f"Expected separate wheel meshes for both drivers in {source}")
     if team == "Toyota":
@@ -492,12 +502,18 @@ def build(game):
         scn.replace(b"AUSTRALIA.MAS", b"PARK02.MAS").replace(b"AUSTRALIAMAP.MAS", b"PARKMAP.MAS")
     )
 
-    teams = sorted(game.glob("SeasonData/Vehicles/*/2002_*/TEAM.MAS"))
-    if {p.parts[-3] for p in teams} != CONTROLS.keys() or len(teams) != 11:
-        raise ValueError("Expected all eleven stock 2002 teams")
-    for archive in teams:
-        print(archive.parent.name, flush=True)
-        upgrade_team(archive, archive)
+    for year in range(1999, 2003):
+        teams = sorted(game.glob(f"SeasonData/Vehicles/*/{year}_*/TEAM.MAS"))
+        expected = (
+            CONTROLS.keys()
+            if year == 2002
+            else EARLY_CONTROLS.keys() - {"Jaguar" if year == 1999 else "Stewart"}
+        )
+        if len(teams) != 11 or {p.parts[-3] for p in teams} != expected:
+            raise ValueError(f"Expected all eleven stock {year} teams")
+        for archive in teams:
+            print(archive.parent.name, flush=True)
+            upgrade_team(archive, archive)
     common = game / "SeasonData/Vehicles/cmaps.mas"
     repack(common, common, {"TREAD.BMP": tread, "TREAD00.BMP": tread})
     plr = game / "Save/GMS/GMS.PLR"
@@ -523,4 +539,4 @@ if __name__ == "__main__":
         shutil.copytree(game, preview)
         build(preview)
         preview.rename(output)
-    print(f"Albert Park and all 22 cars from 2002 ready in {output}")
+    print(f"Albert Park and all 88 cars from 1999–2002 ready in {output}")

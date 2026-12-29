@@ -1,4 +1,4 @@
-"""2002 livery and cockpit details for the local Albert Park preview."""
+"""Livery and cockpit details for the 1999–2002 grids."""
 
 import io
 
@@ -65,9 +65,50 @@ CONTROLS = {
     ),
 }
 
+# Earlier wheel atlases. Ferrari uses its original layout across all four seasons.
+EARLY_CONTROLS = {
+    "Arrows": CONTROLS["Arrows"],
+    "BAR": ([(114, 37), (397, 37), (174, 333), (194, 360), (318, 360), (340, 332)], []),
+    "Benetton": ([(107, 37), (405, 37), (110, 230), (403, 229)], [(257, 370)]),
+    "Ferrari": CONTROLS["Ferrari"],
+    "Jordan": CONTROLS["Jordan"],
+    "McLaren": (
+        [(130, 83), (382, 83), (118, 165), (391, 157), (159, 118), (324, 118)],
+        [(150, 329), (225, 371), (287, 371), (362, 330)],
+    ),
+    "Jaguar": CONTROLS["Jaguar"],
+    "Minardi": ([(138, 196), (375, 191), (216, 337), (299, 337)], []),
+    "Prost": ([(128, 60), (160, 122), (375, 60), (353, 122), (129, 202), (378, 202)], [(256, 385)]),
+    "Sauber": ([(67, 40), (442, 40)], [(256, 365)]),
+    "Stewart": CONTROLS["Jaguar"],
+    "Williams": (
+        [
+            (153, 79),
+            (356, 79),
+            (153, 125),
+            (356, 121),
+            (153, 168),
+            (356, 168),
+            (141, 227),
+            (369, 224),
+            (130, 294),
+            (383, 286),
+            (130, 352),
+            (370, 340),
+        ],
+        [],
+    ),
+}
+
 # Source paint sample, target midtone. Weight nearby colours so antialiased
 # lettering, emblems, shaded panels and the brighter decal inks survive.
 PAINT = {
+    "Benetton": [((0, 143, 238), (10, 129, 211))],
+    "Prost": [((0, 19, 99), (8, 25, 86))],
+    "Stewart": [((255, 255, 255), (239, 240, 237))],
+    "1999_FW21": [((255, 0, 0), (222, 19, 26)), ((255, 255, 255), (242, 242, 237))],
+    "1999_M01": [((6, 11, 71), (12, 21, 65)), ((255, 255, 255), (241, 243, 249))],
+    "2000_M02": [((165, 171, 0), (157, 155, 6)), ((240, 240, 0), (236, 221, 14))],
     "Arrows": [((255, 124, 13), (239, 114, 19))],
     "BAR": [((255, 255, 255), (239, 239, 235)), ((245, 28, 38), (208, 22, 40))],
     "Ferrari": [((248, 20, 24), (215, 14, 24))],
@@ -100,14 +141,38 @@ NOSES = {
 }
 
 
+# A single centre denotes a separate bitmap per driver.
+EARLY_NOSES = {
+    "Arrows": ((1010, 1254), 106, 78, 45, 1635),
+    "BAR": ((1010, 1255), 111, 75, 46, 1643),
+    "Benetton": ((1010,), 119, 80, 47, 1632),
+    "Ferrari": ((1007, 1251), 116, 76, 43, 1650),
+    "Jaguar": ((1010,), 107, 76, 48, 1647),
+    "Jordan": ((1010,), 99, 77, 42, 1646),
+    "McLaren": NOSES["McLaren"],
+    "Minardi": ((1013,), 109, 75, 40, 1620),
+    "Prost": ((1009,), 106, 82, 45, 1640),
+    "Sauber": ((1009, 1254), 101, 78, 48, 1626),
+    "Stewart": ((1009,), 112, 80, 47, 1650),
+    "Williams": ((1013,), 119, 85, 48, 1606),
+    "1999_BAR001": ((1010,), 111, 75, 46, 1643),
+    "1999_C18": ((1009,), 101, 78, 48, 1626),
+    "2000_B200": ((1010, 1254), 119, 80, 47, 1603),
+    "2001_R2": ((1010, 1258), 107, 76, 48, 1610),
+    "2001_C20": ((1009,), 101, 78, 48, 1626),
+    "2001_FW23": ((1013, 1250), 119, 85, 48, 1606),
+}
+
+
 def fastener(draw, x, y):
     draw.ellipse((x - 4, y - 4, x + 4, y + 4), (34, 34, 37))
     draw.ellipse((x - 3, y - 3, x + 2, y + 2), (166, 163, 157))
     draw.line((x - 2, y + 1, x + 1, y - 2), (47, 45, 43), 2)
 
 
-def nose(image, team):
-    centers, tub, joint, tip, seam = NOSES[team]
+def nose(image, team, model):
+    layouts = NOSES if model.startswith("2002_") else EARLY_NOSES
+    centers, tub, joint, tip, seam = layouts.get(model, layouts[team])
     for index, cy in enumerate(centers):
         start = 1188 if index else 735
         # The second driver uses a separate number panel, sometimes only
@@ -212,7 +277,7 @@ def mclaren(image):
         )
 
 
-def paint(raw, team, wing):
+def paint(raw, team, model, wing):
     image = Image.open(io.BytesIO(raw)).convert("RGB")
     size = image.size
     if not wing:
@@ -223,17 +288,17 @@ def paint(raw, team, wing):
     for chunk in np.array_split(pixels, 8):
         original = chunk.astype(np.float32)
         result = original.copy()
-        for source, target in PAINT[team]:
+        for source, target in PAINT.get(model, PAINT[team]):
             delta = original - np.array(source, dtype=np.float32)
             weight = np.maximum(0, 1 - (delta * delta).sum(axis=2) / 110**2) ** 2
             result += weight[:, :, None] * (np.subtract(target, source))
         chunk[:] = np.clip(result, 0, 255).round()
     image = Image.fromarray(pixels)
     if not wing:
-        nose(image, team)
-        if team == "Ferrari":
+        nose(image, team, model)
+        if model == "2002_F2002":
             ferrari(image)
-        elif team == "McLaren":
+        elif model == "2002_MP4-17":
             mclaren(image)
     return image.filter(ImageFilter.UnsharpMask(radius=1.25, percent=46, threshold=6)).resize(
         size, Image.Resampling.LANCZOS

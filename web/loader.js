@@ -420,6 +420,9 @@ function hookInput(M, net) {
     const u = HID[e.code];
     if (u === undefined || e.repeat) return;
     if (!(e.metaKey && !down)) e.preventDefault();
+    // Keep X available for typing in game menus. C is traction-control override.
+    if (down && e.code === 'KeyX' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+        $('panel').classList.contains('hidden')) $('cam').click();
     M._input_key_hid(u, down ? 1 : 0);
   };
   window.addEventListener('keydown', key(true));

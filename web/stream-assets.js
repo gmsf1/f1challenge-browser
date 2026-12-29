@@ -7,18 +7,19 @@ if (ENVIRONMENT_IS_PTHREAD) {
     if (id < 0 || create || !/\.(mas|bik|wav|bmp|tga|mp3|dds)$/i.test(name)) return id;
     const handle = wasmfsOPFSFileHandles.get(id);
     const file = await handle.getFile();
-    if (file.size > 96) return id;
-    const ref = /^rc-asset:([a-f0-9-]{36}):(\d+):(\d+)$/.exec(await file.text());
-    if (!ref) return id;
-    const [, channel, index, bytes] = ref;
-    // A stat only needs the size. Request the Blob on the first read of each open.
+    const ref = file.size <= 96 && /^rc-asset:([a-f0-9-]{36}):(\d+):(\d+)$/.exec(await file.text());
+    const grid = location.hostname.endsWith('.pages.dev') && /^(team|cmaps)\.mas$/i.test(name);
+    if (!ref && !grid) return id;
+    // Startup stats every season. Only fetch a patch once the game reads the archive.
+    let patched;
     handle.getFile = () => {
       let blob;
       return {
-        size: Number(bytes),
+        get size() { return patched?.size ?? (ref ? Number(ref[3]) : file.size); },
         slice: (start, end) => ({
           async arrayBuffer() {
-            if (!blob) {
+            if (!blob && ref && !patched) {
+              const [, channel, index, bytes] = ref;
               const request = new BroadcastChannel(channel);
               try {
                 blob = await new Promise((resolve, reject) => {
@@ -33,7 +34,17 @@ if (ENVIRONMENT_IS_PTHREAD) {
                 });
               } finally { request.close(); }
             }
-            return blob.slice(start, end).arrayBuffer();
+            blob ??= patched ?? file;
+            if (grid && !patched) {
+              try {
+                const {upgrade} = await import('/grid.mjs');
+                patched = await upgrade(blob);
+              } catch (error) {
+                console.warn('Keeping original ' + name, error);
+                patched = blob;
+              }
+            }
+            return (patched ?? blob).slice(start, end).arrayBuffer();
           },
         }),
       };
