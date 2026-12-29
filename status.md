@@ -1,0 +1,33 @@
+# 2002 graphics handoff
+
+Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. The preview and comparison captures are local. No graphics push or Cloudflare deployment was made.
+
+## Resume here
+
+Open [localhost:8014](http://localhost:8014/?autoplay) and refresh to import the updated archives. The active copy is `work/park2/game`. Keep 8014 as the only game server. If stopped, restart from the repository root with `python3 web/serve.py --port 8014 --game work/park2/game`. The preview defaults to Toyota #25. Select the 2002 team and driver under Test Day.
+
+The priority is a realistic 2002 season look, especially Ferrari and McLaren. Keep the glare low. Leave the actual drive to the user. The next useful check is a moving cockpit and exterior comparison in daylight, followed by a full grid frame-time check. Check the second drivers' number panels up close. The still captures do not establish pace under load.
+
+## Changes
+
+- `6602df7` adjusts the WebGPU paint reflections and sun highlight. Remastered applies this pass across seasons. The HUD is separate.
+- `a98795b` builds the local Albert Park preview and 2002 cars. The paint and wheel coordinates are in [tools/grid_2002.py](tools/grid_2002.py). The builder [tools/park_preview.py](tools/park_preview.py) reads each vehicle's selected livery and mesh. McLaren and Minardi use one body and wing map per driver. The other teams share their maps. Preserve driver-specific UVs.
+- The broad pink patch on the Ferrari persisted when testing the original Specular and Environment Map switches separately. Reducing the body and wing material specular RGB removed most of it. The preview uses 0.12 on the painted cars and 0.19 on McLaren. Leave the exponent, other materials and display faces alone.
+- All 22 steering wheels have raised controls. The #25 Toyota alone gets the reshaped rear wing. The preview includes the 91 Albert Park trees and shared dry tread maps. The [guide](docs/guide.md#albert-park-and-the-2002-grid) covers the builds, photo links and scope.
+- `97db561` adds [tests/check_grid.py](tests/check_grid.py). Run it against the matching source and preview. Build again into a fresh folder from `work/remastered` or `work/run_web`. Applying the transforms twice is unsupported.
+
+## Verification and evidence
+
+- Clean builds from both sources passed the archive comparison for 22 drivers, 26 bitmaps, wheel geometry and unchanged earlier season team archives. All 11 local HTTP archives matched the remastered build byte for byte.
+- `PROFILE=host/profile.f1c.h ./build_web.sh` built browser and Node outputs. WebGPU compilation reported no shader diagnostics. The camera motion, frame pacing and car shadow C tests passed.
+- Ferrari #1 and McLaren #3 loaded in a fresh Edge profile at Albert Park. The dry Test Day screen reached 60 FPS on both. No driving or race frame times were measured. Other drivers were checked at file level.
+- See [before and after](work/grid/comparison.jpg), [reference photos](work/grid/photos.jpg) and [nose layouts](work/grid/v2/new.jpg) locally. The original photos include race, display and studio views. This is a visual approximation using the installation's sponsor artwork. Race-specific sponsor variants are incomplete.
+- The original game, photos, generated MAS archives and captures stay under ignored `work/`. The launcher, visitor counter and related tests have separate uncommitted edits in this checkout. Preserve them when staging graphics changes.
+
+## Fast check
+
+```sh
+git status --short --branch
+python3 tests/check_grid.py work/remastered work/park2/game
+curl -fsS -o /dev/null http://localhost:8014/
+```

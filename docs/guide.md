@@ -72,7 +72,7 @@ The native script regenerates `out_all/`. Run `./tools/translate_f1c.sh` again b
 
 ## Picture quality
 
-On localhost and Cloudflare Pages, move the pointer over the game to reveal **Remastered**. The renderer adds distance haze, local contrast, color grading, reflections and soft vehicle shadows. It applies motion blur and ambient occlusion to the scenery before drawing the HUD. The screen-space sun effect is disabled.
+On localhost and Cloudflare Pages, move the pointer over the game to reveal **Remastered**. The renderer adds distance haze, local contrast, a filmic tone curve, vehicle paint reflections and soft vehicle shadows. It applies motion blur and ambient occlusion to the scenery before drawing the HUD. The screen-space sun effect is disabled.
 
 Append settings to the launcher URL. [Try reduced motion blur with stronger contact shading](https://f1challenge.pages.dev/?rc_motion=0.5&rc_ao=1.2).
 
@@ -115,6 +115,25 @@ uv run --with pillow --with numpy python tools/remaster_cars.py work/run_web wor
 ```
 
 [The generator](../tools/remaster_cars.py) processes 44 team archives across the four original seasons. It refines both drivers’ close-up body and cockpit meshes, default liveries, wings and steering wheels. Phong tessellation adds up to 3 mm of curvature at shared edge midpoints while preserving hard edges, seams, thin triangles and the original distance models. Selected maps double in each dimension up to 2048 × 2048. The one-time conversion uses the GPU and can slow down other games.
+
+### Albert Park and the 2002 grid
+
+Use the all-car remaster above or replace `work/remastered` with `work/run_web` in both commands for a stock installation. The [preview builder](../tools/park_preview.py) needs a new output folder and space for a full copy of the game. Use the original team archives as input each time. The changes to the WebGPU renderer also require a [browser rebuild](#build-from-source).
+
+```sh
+uv run --with numpy --with pillow python tools/park_preview.py work/remastered work/grid-preview
+python3 tests/check_grid.py work/remastered work/grid-preview
+python3 web/serve.py --port 8014 --game work/grid-preview
+```
+
+Open [the local preview](http://localhost:8014/?autoplay) and choose **Test Day → 2002 → Australia**. Try Schumacher or Barrichello in the Ferrari and Coulthard or Räikkönen in the McLaren. Check the engine cover in the showroom, the nose in the onboard view and the controls in the cockpit.
+
+- The [team layouts](../tools/grid_2002.py) adjust the nose, seams and colours for all 11 teams. The builder reads each driver's vehicle file to preserve the shared and driver-specific liveries. All 22 close-up steering wheels have raised controls. The wheel display and paddles keep their existing geometry.
+- Specular RGB on body and wing materials falls from 1.0 to 0.12, or 0.19 for the silver McLarens. This also applies to distant models. Their geometry and the physics remain unchanged. The browser renderer's softer clear coat applies whenever Remastered is enabled, across seasons.
+- The F2002's white engine cover follows [Schumacher on track](https://commons.wikimedia.org/wiki/File:Mschumacher_2002.jpg). The pylons and nose take cues from the [museum car](https://commons.wikimedia.org/wiki/File:Ferrari_F2002_front-right_Museo_Ferrari.jpg). The [MP4-17](https://commons.wikimedia.org/wiki/File:McLaren_MP4-17_of_David_Coulthard,_2002.jpg) has a red-orange lower lip and separate sidepod artwork for David and Kimi. The preview keeps the game's driver names in place of the tobacco branding. Sponsor layouts varied by race.
+- The 2002 Albert Park scene replaces 91 camera-facing trees with tapered trunks and layered foliage. The [elm](../tools/assets/elm.png) and [palm](../tools/assets/palm.png) are Canva-generated textures. Other seasons retain their original circuit archives. All cars using the shared dry tyre maps get new tread detail in the preview.
+- Only the Toyota #25 gets the reshaped rear-wing elements. Both Toyota drivers share the cockpit trim and nose texture.
+- The TF102 paint and decals reference [McNish on track](https://commons.wikimedia.org/wiki/File:McNish_toyota_2002.jpg), [the #25 in the garage](https://commons.wikimedia.org/wiki/File:Toyota_TF102.jpg) and [the nose badge](https://commons.wikimedia.org/wiki/File:TF102_nose_cone.jpg). The builder redraws the diagonal brushwork and access cover, outlines each driver’s number and adjusts the sidepod and wing colours. It uses the sponsor art from your installation. The reference photos stay out of the archive.
 
 ### Toyota preview
 
