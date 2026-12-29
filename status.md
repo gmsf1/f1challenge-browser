@@ -1,6 +1,6 @@
 # 1999–2002 graphics handoff
 
-Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [ca89b0c5](https://ca89b0c5.f1challenge.pages.dev/) serves mobile controls commit `1cf32b8` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
+Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [8a1a8565](https://8a1a8565.f1challenge.pages.dev/) serves input fix `7c9fdcb` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
 
 ## Resume here
 
@@ -10,6 +10,8 @@ The priority is a realistic 2002 season look, especially Ferrari and McLaren. Ke
 
 ## Mobile controls
 
+- Reproduced missed bottom menu taps with a 1024 × 768 import. The pointer now follows the Direct3D back buffer size instead of assuming 640 × 480. Touch hover, press and release span game frames so a slow render cannot swallow the tap. The mobile layout keeps driving controls clear of the bottom menu row.
+- Verified the HTML, loader, JS and WASM byte for byte on 8014 and production. The Edge local and Chrome deployment checks in `tests/mobile.cjs` covered 17 viewport sizes with simulated input. With a 720 × 1612 emulated screen and a 1024 × 768 game, taps reached [Select Circuit](work/align/check-circuit.jpg) and the [Albert Park pits](work/align/check-pit.jpg). A 1280 × 960 game also accepted Back at a simulated 230 ms between frames. Physical devices remain unverified.
 - The gamepad button toggles the [touch controls](docs/guide.md#mobile-controls). Mobile fullscreen uses the stage so the buttons stay visible. Browsers without native fullscreen can fill the page.
 - Production and localhost served the same updated HTML and loader. `node tests/mobile.cjs` passed locally and on the deployment URL. Edge phone emulation on 8014 reached the [Albert Park pits](work/mobile/pit.jpg) by touch, changed cameras, registered [steering and gas together](work/mobile/steer.jpg), paused and rotated to [portrait](work/mobile/cockpit.jpg). Physical phones and a complete lap remain untested.
 
