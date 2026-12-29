@@ -1,16 +1,22 @@
 # 1999–2002 graphics handoff
 
-Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [e350ad44](https://e350ad44.f1challenge.pages.dev/) serves graphics commit `635b280` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
+Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [048f07e0](https://048f07e0.f1challenge.pages.dev/) serves performance commit `352ecf4` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
 
 ## Resume here
 
 Open [localhost:8014](http://localhost:8014/?autoplay) and refresh to import the updated archives. The active copy is `work/park2/game`. Keep 8014 as the only game server. If stopped, restart from the repository root with `python3 web/serve.py --port 8014 --game work/park2/game`. The preview defaults to Toyota #25. Select a season, team and driver under Test Day. **X** cycles the driving cameras alongside Insert and the camera button. The local GMS profile has no X assignment and keeps C for TC override.
 
-The priority is a realistic 2002 season look, especially Ferrari and McLaren. Keep the glare low. Leave the actual drive to the user. The next useful check is a moving cockpit and exterior comparison in daylight, followed by a full grid frame-time check. Check the second drivers' number panels up close. The still captures do not establish pace under load.
+The priority is a realistic 2002 season look, especially Ferrari and McLaren. Keep the glare low. Leave the actual drive to the user. The next useful checks are frame times during a full lap, a moving cockpit and exterior comparison in daylight and a close look at the second drivers' number panels.
+
+## Frame pacing and resolution
+
+- `352ecf4` wakes the simulation on display ticks, skips redundant WebGPU work and fixes depth-buffer reuse after repeated resizes. Under sustained load on large displays, internal resolution drops in 20% steps down to 1080 pixels high. This can soften the image while keeping car meshes, 3D trees and effects intact. Resizing or toggling fullscreen restores the initial scale.
+- On a heavily loaded machine with a 22-car grid, fixed rendering at 4096 × 2732 averaged 12.8 FPS and adaptive rendering at 1620 × 1080 averaged 32.4 FPS. The 95th percentile frame interval fell from 116.7 to 50 ms. At 3456 × 2234, adaptive rendering averaged 31.2 FPS on the grid and 28.4 FPS as the AI started. The player stayed stationary. Run `python3 work/pace/stats.py` to summarize the local captures.
+- Browser and Node builds, camera motion, frame pacing, car shadow, Edge launcher and adaptive resolution tests passed. Thirteen consecutive resizes produced no WebGPU validation errors. Local and production loader, JS and WASM matched the staged files. Production grid code and manifest also matched.
 
 ## Track trees
 
-- Verified all 120 files on production against the staged build. Edge rendered 2002 Albert Park with [local auto-import](work/trees/localpit.jpg), a streamed folder on preview and a [persistent stock import on production](work/trees/livepit.jpg). All four Australian scenes reference the 156 rebuilt meshes with no seasonal overrides. The production and local stationary captures reached 60 FPS. Race performance is unverified.
+- Verified all 120 files on production against the staged tree build. Edge rendered 2002 Albert Park with [local auto-import](work/trees/localpit.jpg), a streamed folder on preview and a [persistent stock import on production](work/trees/livepit.jpg). All four Australian scenes reference the 156 rebuilt meshes with no seasonal overrides. The production and local stationary captures reached 60 FPS.
 - Albert Park now uses 156 rebuilt meshes in all four seasons, including groups and perimeter rows. Look at the 200 m board before the Bridgestone bridge. See the [same-camera comparison](work/trees/comparison.jpg) and [Cloudflare preview](work/trees/cloudstreampit.jpg). These stationary views use a different garage position in an isolated test copy. The local game retains its normal start positions.
 - The preview changes 1,424 tree meshes at 14 venues, four Australian foliage maps and 32 scenes. Trunks, limbs and folded, textured foliage stay fixed as the camera turns. Brazil, Spain, Great Britain, mixed scenery and background art are unchanged. There is no wind animation.
 - Both input sets passed the geometry checks and the [Pages patch](docs/guide.md#graphics-patches-on-pages) comparison for 63 archives and 32 scenes each. All 50 changed circuit files matched over HTTP on 8014. The local server uses standard archive names. Old PARK02 and PARKMAP copies are unused. A changed local manifest triggers a fresh browser import, which can reset browser-only saves.
@@ -21,7 +27,7 @@ The priority is a realistic 2002 season look, especially Ferrari and McLaren. Ke
 - `4293fac` extends the liveries, materials and wheel controls to 44 teams across four seasons. It joins the upper McLaren seam and corrects cockpit and exterior highlights on both cars each year. The F2000 and C21 shadow wings use an extra texture slot.
 - Both `work/seasons/run_web` and `work/seasons/remastered` passed `tests/check_grid.py` against their sources. Each contains 88 cars, 130 updated maps and 16 corrected McLaren meshes. After restarting 8014, all 44 served archives matched the remastered build byte for byte.
 - The earlier car-only patches were staged in `work/seasons/grid`. The worker waits for the first read because the game checks all four seasons at startup. Both input sets passed the 45-archive content comparison. The shared tyre archive uses the same patch for both.
-- Verified 102 production assets against the staged files. Edge loaded the 2002 McLaren at the A1-Ring from a streamed folder on preview and a persistent folder in production. X cycled overhead, nose and cockpit views. See [local](work/seasons/localcamera.jpg) and [production](work/seasons/livecamera.jpg) captures. These were stationary checks. Full-grid race performance remains unmeasured.
+- Verified 102 production assets against the staged files. Edge loaded the 2002 McLaren at the A1-Ring from a streamed folder on preview and a persistent folder in production. X cycled overhead, nose and cockpit views. See [local](work/seasons/localcamera.jpg) and [production](work/seasons/livecamera.jpg) captures. These were stationary checks.
 - The deployed launcher and visitor counter include existing working-tree changes preserved from the previous production site. They remain outside the graphics commit.
 
 ## Earlier 2002 work
