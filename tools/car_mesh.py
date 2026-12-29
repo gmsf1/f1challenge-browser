@@ -107,15 +107,11 @@ def refine(raw):
     normals /= np.linalg.norm(normals, axis=1, keepdims=True)
     next_normal = nn
     # Keep original normals because multiple materials may reference the same one.
-    indices = []
     for i, row in enumerate(rows):
         original = records[row]
         children = bytearray()
         for a, b, c in [faces[i]] if bad[i] else sub[4 * i : 4 * i + 4]:
             rendered.append((a, b, c))
-            if indices:
-                indices.extend([indices[-1], a, a])
-            indices.extend([a, b, c])
             face = bytearray(original)
             struct.pack_into("<3H", face, 0, a, b, c)
             if not bad[i]:
@@ -126,9 +122,22 @@ def refine(raw):
     if len(v) >= 65536 or not np.isfinite(v).all():
         raise ValueError("Invalid subdivided geometry")
 
+    return raw[:start] + pack_part(m, header, body, v, rendered, records, normals)
+
+
+def pack_part(m, header, body, v, rendered, records, normals):
+    """Replace one material strip and relocate the untouched parts after the new face table."""
+    modern = header == 280
+    count, table, _, fo, nn, no, _, end = struct.unpack_from("<8I", m, header)
+    parts = [struct.unpack_from("<7I", m, table + i * 64) for i in range(count)]
+    indices = []
+    for a, b, c in rendered:
+        if indices:
+            indices.extend([indices[-1], a, a])
+        indices.extend([a, b, c])
     out = bytearray(m[:fo]) + b"".join(records)
-    n = nf + len(rendered) - len(faces)
-    struct.pack_into("<4I", out, header + 8, n, fo, next_normal, len(out))
+    n = (len(out) - fo) // 36
+    struct.pack_into("<4I", out, header + 8, n, fo, nn + len(normals), len(out))
     out += m[no:end] + np.pad(normals, ((0, 0), (0, 1))).astype("<f4").tobytes()
     struct.pack_into("<I", out, header + 28, len(out))
     for i, (_, _, size, pos, length, ip, extra) in enumerate(parts):
@@ -149,4 +158,4 @@ def refine(raw):
             out += m[pos : ip + 2 * length]
     size, pos = struct.unpack_from("<II", out, table + 64 * body + 16)
     assert triangles(out, size, pos) == rendered
-    return raw[:start] + out
+    return out

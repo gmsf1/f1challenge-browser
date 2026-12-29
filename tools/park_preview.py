@@ -1,0 +1,526 @@
+"""Build a separate Albert Park and 2002 grid preview."""
+
+import argparse
+import hashlib
+import io
+import math
+import re
+import shutil
+import struct
+import tempfile
+from pathlib import Path
+
+import mas
+import numpy as np
+from car_mesh import pack_part, triangles
+from grid_2002 import CONTROLS, paint
+from PIL import Image, ImageDraw, ImageFilter
+
+
+def remodel(raw, part, build):
+    start = raw.index(b"CUBE_MTS", 1)
+    m = raw[start:]
+    header = 280 if m.startswith(b"CUBE_MTS_4.10") else 184
+    _, table, _, fo, nn, no, _, _ = struct.unpack_from("<8I", m, header)
+    nv, vo, ni, ip = struct.unpack_from("<4I", m, table + 64 * part + 8)
+    vertices = np.frombuffer(m, "<f4", nv * 12, vo).reshape(-1, 12)
+    verts, faces = build(vertices, triangles(m, ni, ip))
+    v = np.asarray(verts, dtype="<f4")
+    if not np.isfinite(v).all() or len(v) >= 65536 or np.min(faces) < 0 or np.max(faces) >= len(v):
+        raise ValueError("Invalid replacement vertices")
+    assert np.allclose(
+        [v[:, 1].min(), v[:, 1].max()], [vertices[:, 1].min(), vertices[:, 1].max()], atol=2e-6
+    )
+    p, q, r = v[np.asarray(faces), :3].transpose(1, 0, 2)
+    normals = np.cross(r - p, q - p)
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    if np.any(lengths < 1e-10):
+        raise ValueError("Collapsed replacement triangle")
+    records = [m[i : i + 36] for i in range(fo, no, 36) if struct.unpack_from("<I", m, i + 8)[0] != part]
+    for index, tri in enumerate(faces, nn):
+        records.append(struct.pack("<3H2xIIf16x", *tri, part, index, 1.0))
+    return raw[:start] + pack_part(m, header, part, v, faces, records, normals / lengths)
+
+
+def tall_tree(raw, template):
+    # These taller trees store their crown in four separate image quadrants.
+    if len(raw) != 2588 or raw.find(b"CUBE_MTS", 1) != 788 or b"FTREEA.BMP" not in raw[:788]:
+        raise ValueError("Expected a four-section elm")
+    mesh = bytearray(template)
+    mesh[468:480] = raw[1044:1056]  # preserve the scene pivot
+    points = np.ndarray((4, 4, 3), "<f4", raw, 788 + 1000, (200, 48, 4))
+    quad = np.ndarray((4, 3), "<f4", mesh, 212 + 496, (48, 4))
+    quad[:, :2] = np.sign(quad[:, :2]) * np.abs(points[:, :, :2]).max(axis=(0, 1))
+    return tree(bytes(mesh))
+
+
+def tree(raw):
+    if (
+        len(raw) != 908
+        or raw.find(b"CUBE_MTS", 1) != 212
+        or struct.unpack_from("<8I", raw, 212 + 280) != (1, 328, 2, 392, 2, 464, 0, 496)
+        or not raw[212:].startswith(b"CUBE_MTS_4.10")
+        or struct.unpack_from("<7I", raw, 212 + 328) != (128, 0, 4, 496, 4, 688, 0)
+    ):
+        raise ValueError("Expected an original Albert Park billboard")
+    material = raw[20:28].split(b"\0")[0]
+    if material not in (b"TREEA", b"TREEC", b"TREEF", b"TREPLM"):
+        raise ValueError("Unexpected tree material")
+    palm = material == b"TREPLM"
+    if not palm:
+        raw = raw[:212].replace(material, b"TREEA") + raw[212:]
+    x, _, z = struct.unpack_from("<3f", raw, 212 + 256)
+    angle = (x + z) % math.tau
+
+    def model(v, _):
+        width, height = np.ptp(v[:, :2], axis=0)
+        bottom = v[:, 1].min()
+        verts, faces = [], []
+        cut = 0.42 if palm else 0.165
+
+        def vertex(dx, h, dz, normal, u, t, light):
+            color = struct.unpack("<f", bytes([light, light, light, 0]))[0]
+            verts.append([dx, bottom + h * height, dz, *normal, color, 0, u, -t, 0, 0])
+
+        # Bark comes from the continuous band below the first fork on each bitmap.
+        for i in range(9):
+            a = angle + i * math.tau / 8
+            c, s = math.cos(a), math.sin(a)
+            u = 0.5 + (0.022 if palm else 0.016) * math.cos(2 * a)
+            radius = width * (0.033 if palm else 0.022)
+            for h, scale, t in [(0, 1.35, 0.02), (cut * 0.4, 1, cut * 0.4), (cut + 0.06, 0.91, cut - 0.01)]:
+                vertex(c * radius * scale, h, s * radius * scale, (c, 0, s), u, t, int(169 + 35 * c))
+            if i:
+                for j in (3 * i - 3, 3 * i - 2):
+                    faces.extend([(j, j + 3, j + 1), (j + 1, j + 3, j + 4)])
+
+        # Tilt the outer crowns away from the centre. Both sides share one material draw.
+        for k in range(3):
+            a = angle + k * math.pi / 3
+            c, s = math.cos(a), math.sin(a)
+            spread = width * (0.50 - 0.025 * k)
+            tilt = width * (0, 0.075, -0.06)[k]
+            j = len(verts)
+            for side in (-1, 1):
+                for t in (cut, 1):
+                    lean = tilt * (t - cut)
+                    vertex(
+                        side * spread * c - lean * s,
+                        t * (1 - 0.018 * k),
+                        side * spread * s + lean * c,
+                        (side * c * 0.6, 0.8, side * s * 0.6),
+                        (side + 1) // 2,
+                        t,
+                        (246 if t == 1 else 175) - 7 * k,
+                    )
+            faces.extend([(j, j + 1, j + 2), (j + 2, j + 1, j + 3), (j + 2, j + 1, j), (j + 3, j + 1, j + 2)])
+        # Stagger smaller boughs around the core so nearby branches move in parallax.
+        if not palm:
+            for k in range(5):
+                a = angle + k * math.tau / 5
+                c, s = math.cos(a), math.sin(a)
+                j = len(verts)
+                base = 0.19 + 0.19 * math.sin(3 * a) ** 2
+                for side in (-1, 1):
+                    for top in (0, 1):
+                        reach = 0.29 - 0.09 * top
+                        vertex(
+                            width * (reach * c - side * 0.195 * s),
+                            base + 0.46 * top,
+                            width * (reach * s + side * 0.195 * c),
+                            (c * 0.8, 0.6, s * 0.8),
+                            (side + 1) / 2,
+                            cut + (1 - cut) * top,
+                            int(165 + 58 * top + 23 * c),
+                        )
+                faces.extend(
+                    [(j, j + 1, j + 2), (j + 2, j + 1, j + 3), (j + 2, j + 1, j), (j + 3, j + 1, j + 2)]
+                )
+        assert np.ptp(np.asarray(verts)[:, 2]) > 0.5 * width
+        return verts, faces
+
+    return remodel(raw, 0, model)
+
+
+def steering(v, faces, team):
+    verts = list(v)
+    buttons, dials = CONTROLS[team]
+    # Intersect the control centres with the frontmost face. Some wheels map both
+    # sides onto the same bitmap, and the Sauber reverses the horizontal axis.
+    surface = v[np.asarray(faces)]
+    uv = (surface[:, :, 8:10] + [0, 1]) * 512
+    matrix = np.concatenate((uv, np.ones((*uv.shape[:2], 1))), axis=2)
+    valid = abs(np.linalg.det(matrix)) > 1e-5
+    inverse = np.linalg.inv(matrix[valid])
+    xyz = inverse @ surface[valid, :, :3]
+    for px, py in buttons + dials:
+        dial = (px, py) in dials
+        radius, depth = (0.008, 0.007) if dial else (0.0045, 0.004)
+        point = np.array([px, py, 1])
+        inside = (point @ inverse >= -1e-5).all(axis=1)
+        if not inside.any():
+            raise ValueError(f"{team} wheel has no surface at {px}, {py}")
+        planes = xyz[inside]
+        plane = planes[np.argmax((point @ planes)[:, 2])]
+        cx, cy, cz = point @ plane
+        if not 0.002 < cz < 0.018:
+            raise ValueError(f"Unexpected {team} control depth")
+        to_uv = np.linalg.inv(plane[:2, :2])
+        center = len(verts)
+        for scale, rise, slope in [(0, 1, 0), (0.8, 0.93, 0.38), (1, 0.66, 0.92), (1.03, -0.1, 1)]:
+            for i in range(16 if scale else 1):
+                a = i * math.tau / 16
+                c, s = math.cos(a), math.sin(a)
+                x, y = cx + radius * scale * c, cy + radius * scale * s
+                u, t = [px, py] + [x - cx, y - cy] @ to_uv
+                verts.append(
+                    [
+                        x,
+                        y,
+                        cz + rise * depth,
+                        slope * c,
+                        slope * s,
+                        math.sqrt(1 - slope * slope),
+                        *v[0, 6:8],
+                        u / 512,
+                        t / 512 - 1,
+                        0,
+                        0,
+                    ]
+                )
+        for i in range(16):
+            j, k = center + 1 + i, center + 1 + (i + 1) % 16
+            faces.append((center, k, j))
+            for a, b in [(j, k), (j + 16, k + 16)]:
+                faces.extend([(a, b, a + 16), (a + 16, b, b + 16)])
+    assert len(verts) == len(v) + 49 * (len(buttons) + len(dials))
+    extra = np.asarray(verts[len(v) :])
+    assert (extra[:, :3] >= v[:, :3].min(axis=0)).all() and (extra[:, :3] <= v[:, :3].max(axis=0)).all()
+    assert (np.abs(extra[:, 8:10]) <= 1).all()
+    return verts, faces
+
+
+def wing(v, faces):
+    # Retain the endplates. Loft each of the three foil profiles between the original mounts.
+    verts = list(v)
+    faces = [t for t in faces if max(v[list(t), 0]) - min(v[list(t), 0]) < 0.6]
+    for upper, lower in [
+        ([56, 23, 21, 17, 18], [24, 26, 28, 30]),
+        ([36, 34, 32], [38, 40, 42]),
+        ([48, 46, 44], [50, 52, 54]),
+    ]:
+        for side, ids in [(1, upper), (-1, lower)]:
+            profile = v[ids].copy()
+            if ids[0] == 56:  # Continue the upper livery across the seam at the nose.
+                profile[0, 9] = profile[1, 9]
+            # Cut corners twice, keeping the leading and trailing edges joined exactly.
+            for _ in range(2):
+                a, b = profile[:-1], profile[1:]
+                curve = np.stack((0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b), axis=1)
+                profile = np.vstack((profile[0], curve.reshape(-1, 12), profile[-1]))
+            dy, dz = np.gradient(profile[:, 1:3], axis=0).T
+            for i, row in enumerate(profile):
+                n = side * np.array([0, dz[i], -dy[i]]) / math.hypot(dy[i], dz[i])
+                j = len(verts)
+                for sign in (-1, 1):
+                    p = row.copy()
+                    p[0], p[3:6], p[8] = sign * abs(row[0]), n, v[17 if side * sign < 0 else 20, 8]
+                    verts.append(p)
+                if i:
+                    for tri in [(j - 2, j - 1, j), (j, j - 1, j + 1)]:
+                        faces.append(tri if side == 1 else tri[::-1])
+    return verts, faces
+
+
+def repack(source, dest, edits, paint_strength=None):
+    data, base, entries = mas.read(source)
+    files = {e["name"]: mas.blob(data, base, e) for e in entries}
+    for name, transform in edits.items():
+        files[name] = transform(files[name])
+    if paint_strength is not None:
+        for name, raw in files.items():
+            if name.endswith(".MTS"):
+                files[name] = soften_paint(raw, paint_strength)
+    if dest != source and dest.exists():
+        raise FileExistsError(dest)
+    dest.write_bytes(mas.pack(source, files.__getitem__))
+    data, base, entries = mas.read(dest)
+    assert len(entries) == len(files)
+    assert all(mas.blob(data, base, e) == files[e["name"]] for e in entries)
+
+
+def bitmap(image):
+    out = io.BytesIO()
+    image.save(out, "BMP")
+    return out.getvalue()
+
+
+def foliage(name, shade=None):
+    image = Image.open(Path(__file__).parent / "assets" / name)
+    if shade:
+        # Separate maps for the other rows of trees. Preserve the exact chroma key.
+        pixels = np.array(image)[:, ::-1]
+        leaves = np.any(pixels != [255, 0, 255], axis=2)
+        pixels[leaves] = np.clip(pixels[leaves] * shade, 0, 255)
+        image = Image.fromarray(pixels)
+    return bitmap(image)
+
+
+def tread(raw):
+    # Dry compound only. Magenta slots expose the recessed black layer below.
+    rubber = np.array(Image.open(io.BytesIO(raw)).convert("RGB"))
+    if rubber.shape != (128, 128, 3):
+        raise ValueError("Expected the stock dry tread")
+    slots = np.all(rubber == [255, 0, 255], axis=2)
+    if not slots.any() or not np.all(slots == slots[:, :1]):
+        raise ValueError("Unexpected dry tyre grooves")
+    rows = np.where(slots[:, 0])[0]
+    distance = np.min(abs(np.arange(128)[:, None] - rows), axis=1)
+    noise = np.random.default_rng(25)
+    wear = noise.normal(0, 3, (128, 1)) + noise.normal(0, 4, (128, 128))
+    wear += (5 * np.exp(-distance / 4) - 13 * np.exp(-distance / 1.2))[:, None]
+    worn = np.clip(rubber.astype(float) * 0.88 + wear[:, :, None], 0, 255).astype("uint8")
+    worn[slots] = rubber[slots]
+    return bitmap(Image.fromarray(worn))
+
+
+def toyota_paint(image):
+    # TF102 #25 garage photo and McNish race reference linked in docs/guide.md.
+    pixels = np.array(image)
+    r, g, b = pixels.transpose(2, 0, 1)
+    red = (r > 80) & (g < r * 0.83) & (b < r * 0.72)
+    pixels[red] = np.clip(pixels[red] * [0.84, 0.78, 0.82] + r[red, None] * [0, 0.025, 0.115], 0, 255)
+    blue = (b > 65) & (r < b * 0.55) & (g < b * 0.65)
+    pixels[blue] = pixels[blue] * [0.72, 0.8, 0.82] + b[blue, None] * [0.02, 0.26, 0.02]
+    return Image.fromarray(pixels)
+
+
+def decals(image):
+    pixels = np.array(image)
+    # Remove the yellow backing without painting over the blue ink or panel lines.
+    for x, y in [(888, 1834), (888, 60)]:
+        panel = pixels[y : y + 157, x : x + 167]
+        yellow = np.maximum(0, panel[:, :, 0].astype(float) - panel[:, :, 2])
+        lift = np.clip(yellow / 20, 0, 1) * (panel[:, :, 1] > 120)
+        panel[:] = np.clip(panel + lift[:, :, None] * [27, 30, 47], 0, 255)
+    image = Image.fromarray(pixels)
+
+    # Both noses share the cockpit and tip. Only the band containing the race number
+    # switches UV islands on #25. Match the artwork across both joins.
+    for cy in (1009, 1257):
+        nose = image.crop((1460, cy - 100, 2048, cy + 100)).transpose(Image.Transpose.ROTATE_270)
+        if not (nose.getpixel((100, 145))[0] > 165 and nose.getpixel((65, 280))[1] < 100):
+            raise ValueError("Expected the original TF102 nose layout")
+        mask = Image.new("L", nose.size, 0)
+        brush = ImageDraw.Draw(mask)
+        brush.polygon([(0, 162), (200, 9), (200, 433), (0, 555)], 255)
+        # Tapered strokes across the top of the access cover and the white nose cap.
+        for base, slope in [(161, 0.76), (555, 0.61)]:
+            for offset, width, color, start, end in [
+                (-17, 3, 255, 15, 83),
+                (-10, 2, 255, 52, 190),
+                (-6, 5, 255, 0, 123),
+                (-4, 3, 255, 133, 199),
+                (4, 7, 0, 0, 139),
+                (8, 2, 0, 88, 178),
+                (12, 1, 0, 34, 96),
+                (16, 2, 0, 135, 198),
+            ]:
+                a, z = base + offset - start * slope, base + offset - end * slope
+                if base == 555:
+                    color = 255 - color
+                brush.polygon([(start, a), (end, z), (start + 12, a + width - 12 * slope)], color)
+        y, x = np.mgrid[:588, :200]
+        width = np.interp(y, [0, 180, 410, 588], [99, 83, 61, 46])
+        side = abs(x - 100) / width
+        shine = 1 - 0.14 * side**3 + 0.12 * np.exp(-(((side - 0.81) / 0.08) ** 2))
+        shade = shine * (1 - 0.38 * np.exp(-(((y - 190) / 2.1) ** 2)))
+        opacity = np.array(mask.filter(ImageFilter.GaussianBlur(0.6))) / 255
+        paint = [247, 248, 249] - opacity[:, :, None] * [29, 226, 217]
+        cover = Image.fromarray(np.clip(paint * shade[:, :, None], 0, 255).astype("uint8"))
+        # Extract the original white sponsor lettering. Give the number a fine dark keyline.
+        ink = nose.getchannel("G").point(lambda v: min(255, max(0, (v - 32) * 1.22)))
+        ImageDraw.Draw(ink).polygon([(112, 475), (129, 462), (129, 475)], 0)
+        for box in [(50, 199, 150, 266), (63, 269, 137, 322), (68, 330, 132, 417), (68, 428, 128, 475)]:
+            logo = ink.crop(box)
+            if box[1] == 269:
+                cover.paste((104, 65, 69), box, logo.filter(ImageFilter.MaxFilter(3)))
+                logo = logo.filter(ImageFilter.MinFilter(3))
+            cover.paste((249, 249, 247), box, logo)
+        draw = ImageDraw.Draw(cover)
+        draw.ellipse((54, 34, 146, 166), outline=(131, 112, 112), width=1)
+        for cx in (62, 138):
+            draw.ellipse((cx - 6, 178, cx + 6, 190), fill=(159, 157, 150))
+            draw.ellipse((cx - 4, 179, cx + 4, 188), fill=(38, 35, 37))
+            draw.ellipse((cx - 2, 180, cx + 2, 182), fill=(216, 220, 225))
+        # Keep the original Toyota badge in the middle of the white tip.
+        area = np.clip(np.minimum(y / 24, (1.04 - side) * 19), 0, 1)
+        area *= np.clip((533 + (100 - x) * 0.61 - y) / 10, 0, 1)
+        area[(y >= 517) & (x + y > 606) & (abs(x - 100) < 19)] = 0
+        nose.paste(cover, mask=Image.fromarray((area * 255).astype("uint8")))
+        image.paste(nose.transpose(Image.Transpose.ROTATE_90), (1460, cy - 100))
+    return image
+
+
+def bodywork(raw):
+    # Coordinates in the 2x Toyota atlas. Both cockpit cameras use this nose island.
+    image = Image.open(io.BytesIO(raw)).convert("RGB")
+    if image.size not in ((2048, 2048), (1024, 1024)):
+        raise ValueError("Expected the TF102 livery")
+    size = image.size
+    if size[0] == 1024:
+        image = image.resize((2048, 2048), Image.Resampling.LANCZOS)
+    pixels = np.array(decals(toyota_paint(image)))
+    y, x = np.mgrid[860:1150, 960:1640]
+    across = np.abs(y - 1009)
+    width = np.interp(x, [960, 1180, 1320, 1490, 1640], [121, 122, 107, 82, 62])
+    # Bake the curved flanks and the recess around the cockpit, leaving sponsor art in place.
+    side = np.minimum(across / width, 1)
+    shade = 0.99 - 0.21 * side**3 - 0.14 * np.exp(-(((x - 1170) / 65) ** 2))
+    shade += 0.042 * np.exp(-(((side - 0.65) / 0.105) ** 2))
+    blend = np.clip(np.minimum(width - across, np.minimum(x - 960, 1640 - x)) / 12, 0, 1)
+    patch = pixels[860:1150, 960:1640]
+    patch[:] = np.clip(patch * (1 + (shade - 1) * blend)[:, :, None], 0, 255)
+    # Woven carbon lip along the tub and the inner return beneath the windscreen.
+    rim = np.interp(across, [0, 40, 63, 80, 95, 112], [1192, 1195, 1186, 1173, 1135, 975])
+    weave = 35 + 10 * np.sin((x + y) * 0.94) * np.sign(np.cos((x - y) * 0.62)) + 9 * np.cos((x - y) * 0.96)
+    lip = (x < rim) & (x > 975) & (across < 109)
+    patch[lip] = np.clip(weave[lip, None] + [0, 3, 6], 0, 255)
+    image = Image.fromarray(pixels)
+    draw = ImageDraw.Draw(image)
+    for sign in (-1, 1):
+        points = [
+            (x, 1009 + sign * y) for x, y in [(1130, 104), (1210, 97), (1350, 84), (1490, 68), (1550, 63)]
+        ]
+        draw.line(points, (145, 151, 154), 2)
+        for x, y in points[1:-1]:
+            draw.ellipse((x - 4, y - 4, x + 4, y + 4), (37, 40, 45))
+            draw.ellipse((x - 3, y - 3, x + 2, y + 2), (190, 196, 199))
+            draw.line((x - 1, y + 1, x + 1, y - 1), (36, 39, 42), 2)
+
+    return bitmap(image if size[0] == 2048 else image.resize(size, Image.Resampling.LANCZOS))
+
+
+def soften_paint(raw, strength):
+    # MTS 4.01 stores optional texture names before the colour vectors.
+    # Only change specular RGB. Retain ambient, diffuse, alpha and the exponent.
+    end = raw.index(b"CUBE_MTS", 1)
+    for match in re.finditer(rb"(?:WCCARBODY|WCWING)\x00", raw[:end]):
+        offset = match.start()
+        if raw.startswith(b"CUBE_MTS_4.10"):
+            colors = offset + 36
+        else:
+            layers = struct.unpack_from("<I", raw, offset + 72)[0]
+            if layers not in (0, 1):
+                raise ValueError("Unknown MTS environment map layout")
+            colors = offset + 80 + 32 * layers
+        spec = colors + 32
+        if spec + 12 > end or struct.unpack_from("<3f", raw, spec) != (1, 1, 1):
+            raise ValueError("Expected stock body and wing specular colours")
+        raw = raw[:spec] + struct.pack("<3f", strength, strength, strength) + raw[spec + 12 :]
+    return raw
+
+
+def upgrade_team(source, dest):
+    team = source.parts[-3]
+    drivers = sorted(p for p in source.parent.iterdir() if p.suffix.lower() == ".veh")
+    if len(drivers) != 2:
+        raise ValueError(f"Expected two cars in {source}")
+    edits = {}
+    for driver in drivers:
+        config = driver.read_text("latin1")
+        livery = re.search(r'^DefaultLivery\s*=\s*"([^"]+)"', config, re.IGNORECASE | re.MULTILINE)
+        model = re.search(r"^GenString\s*=\s*(\w{4})", config, re.IGNORECASE | re.MULTILINE)
+        if not livery or not model:
+            raise ValueError(f"Missing 2002 livery or mesh in {driver}")
+        name = livery[1].upper()
+        model = model[1].upper()
+        edits[name + ".BMP"] = bodywork if team == "Toyota" else lambda raw: bitmap(paint(raw, team, False))
+        edits[name + "WING.BMP"] = lambda raw: bitmap(
+            toyota_paint(Image.open(io.BytesIO(raw)).convert("RGB"))
+            if team == "Toyota"
+            else paint(raw, team, True)
+        )
+        edits[model + "SWA.MTS"] = lambda raw: remodel(
+            raw, int(team == "Ferrari"), lambda v, f: steering(v, f, team)
+        )
+    if sum(key.endswith("SWA.MTS") for key in edits) != 2:
+        raise ValueError(f"Expected separate wheel meshes for both drivers in {source}")
+    if team == "Toyota":
+
+        def rear_wing(raw):
+            if (
+                hashlib.sha256(raw).hexdigest()
+                != "40e371eb9b7df3a411fd1e87fb67b20811026180935e2fbf512afebc133d768e"
+            ):
+                raise ValueError("Expected the original #25 TF102 rear wing")
+            return remodel(raw, 1, wing)
+
+        edits["MG25RWA.MTS"] = rear_wing
+    repack(source, dest, edits, paint_strength=0.19 if team == "McLaren" else 0.12)
+
+
+def build(game):
+    park = game / "SeasonData/Circuits/Australia"
+    scene = park / "2002_Albert_Park/2002_Albert_Park.SCN"
+    scn = scene.read_bytes()
+    pattern = (
+        rb"Billboard=True( VisGroups=\(\d+\)\s+MeshFile=(bf?tree\w*\.MTS) CollTarget=False HATTarget=False)"
+    )
+    trees = {n.decode().upper(): tree for _, n in re.findall(pattern, scn, re.IGNORECASE)}
+    if len(trees) != 91 or b"MASFile=AUSTRALIA.MAS" not in scn or b"MASFile=AUSTRALIAMAP.MAS" not in scn:
+        raise ValueError("Expected the original 2002 Albert Park scene")
+    data, base, entries = mas.read(park / "Australia.mas")
+    template = mas.blob(data, base, next(e for e in entries if e["name"] == "BTREE05.MTS"))
+    for name in trees:
+        if name.startswith("BFTREE"):
+            trees[name] = lambda raw: tall_tree(raw, template)
+    # All four seasons share the original archives. Only the 2002 scene references these copies.
+    repack(park / "Australia.mas", park / "PARK02.MAS", trees)
+    repack(
+        park / "Australiamap.mas",
+        park / "PARKMAP.MAS",
+        {
+            "TREEA.BMP": lambda _: foliage("elm.png"),
+            "TREPLM.BMP": lambda _: foliage("palm.png"),
+            "TREEF.BMP": lambda _: foliage("elm.png", (0.74, 0.82, 0.86)),
+            "TREEC.BMP": lambda _: foliage("elm.png", (0.89, 0.91, 0.76)),
+        },
+    )
+    scn = re.sub(pattern, rb"\1", scn, flags=re.IGNORECASE)
+    scene.write_bytes(
+        scn.replace(b"AUSTRALIA.MAS", b"PARK02.MAS").replace(b"AUSTRALIAMAP.MAS", b"PARKMAP.MAS")
+    )
+
+    teams = sorted(game.glob("SeasonData/Vehicles/*/2002_*/TEAM.MAS"))
+    if {p.parts[-3] for p in teams} != CONTROLS.keys() or len(teams) != 11:
+        raise ValueError("Expected all eleven stock 2002 teams")
+    for archive in teams:
+        print(archive.parent.name, flush=True)
+        upgrade_team(archive, archive)
+    common = game / "SeasonData/Vehicles/cmaps.mas"
+    repack(common, common, {"TREAD.BMP": tread, "TREAD00.BMP": tread})
+    plr = game / "Save/GMS/GMS.PLR"
+    if plr.exists():
+        plr.write_bytes(
+            plr.read_bytes()
+            .replace(rb"FERRARI\2002_F2002\2002_FERRARI01.VEH", rb"TOYOTA\2002_TF102\2002_TOYOTA25.VEH")
+            .replace(b'Driver Name="Michael Schumacher"', b'Driver Name="Allan McNish"')
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    game, output = args.game.resolve(), args.output.resolve()
+    if output.exists() or output.is_relative_to(game):
+        parser.error("Choose a new folder outside the original game")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        preview = Path(tmp) / "game"
+        shutil.copytree(game, preview)
+        build(preview)
+        preview.rename(output)
+    print(f"Albert Park and all 22 cars from 2002 ready in {output}")
