@@ -447,6 +447,33 @@ function hookInput(M, net) {
   };
   canvas.addEventListener('mouseenter', (e) => { lastX = null; moveTo(e); });
   canvas.addEventListener('mousemove', moveTo);
+  // The menu needs a frame to hover the target before it will accept a click.
+  let touch, press, lift;
+  const cancel = () => {
+    if (!touch) return;
+    clearTimeout(press);
+    clearTimeout(lift);
+    if (touch.down) M._input_mouse_button(0, 0);
+    touch = null;
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return;
+    e.preventDefault();
+    if (!e.isPrimary) return;
+    cancel();
+    moveTo(e);
+    touch = { id: e.pointerId, start: performance.now() };
+    press = setTimeout(() => {
+      touch.down = true;
+      M._input_mouse_button(0, 1);
+    }, 65);
+  });
+  canvas.addEventListener('pointermove', (e) => { if (touch?.id === e.pointerId) moveTo(e); });
+  canvas.addEventListener('pointerup', (e) => {
+    if (touch?.id === e.pointerId) lift = setTimeout(cancel, Math.max(0, 145 - (performance.now() - touch.start)));
+  });
+  canvas.addEventListener('pointercancel', cancel);
+  window.addEventListener('blur', cancel);
   canvas.addEventListener('mousedown', (e) => { moveTo(e); M._input_mouse_button([0, 2, 1][e.button] ?? 0, 1); });
   window.addEventListener('mouseup', (e) => M._input_mouse_button([0, 2, 1][e.button] ?? 0, 0));
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -750,6 +777,7 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
           clearTimeout(slowStart);
           slowStart = null;
           $('panel').classList.add('hidden');
+          setupTouchControls();
           fullscreenTip();
         }
         due = Math.max(due + 1000 / 60, t - 4);
@@ -904,6 +932,47 @@ async function boot() {
   catch (err) { showPicker(err.message); }
 }
 
+// ------------------------------------------------------------------ touch controls
+
+function setupTouchControls() {
+  const mobile = matchMedia('(pointer: coarse), (max-width: 760px), (max-width: 1000px) and (max-height: 500px)');
+  const pad = $('touch-pad');
+  const held = new Map();
+  const send = (button, down) => {
+    button.classList.toggle('held', down);
+    window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code: button.dataset.code }));
+  };
+  const release = (id) => {
+    const button = held.get(id);
+    if (!button) return;
+    held.delete(id);
+    if (![...held.values()].includes(button)) send(button, false);
+  };
+  const reset = () => held.forEach((_, id) => release(id));
+  pad.addEventListener('pointerdown', (e) => {
+    const button = e.target.closest('button');
+    if (!button || e.button !== 0) return;
+    e.preventDefault();
+    button.setPointerCapture(e.pointerId);
+    held.set(e.pointerId, button);
+    if (!button.classList.contains('held')) send(button, true);
+  });
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    pad.addEventListener(event, (e) => release(e.pointerId));
+  }
+  pad.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('blur', reset);
+  window.addEventListener('resize', reset);
+  document.addEventListener('visibilitychange', reset);
+  $('touch-toggle').onclick = () => {
+    reset();
+    $('touch-toggle').setAttribute('aria-pressed', !pad.classList.toggle('hidden'));
+  };
+  const update = () => $('stage').classList.toggle('mobile', mobile.matches);
+  mobile.addEventListener('change', update);
+  update();
+}
+
 // ------------------------------------------------------------------ fullscreen
 
 // The stage (game + overlays) goes fullscreen; the canvas grows with it and the game letterboxes its 4:3
@@ -911,11 +980,20 @@ async function boot() {
 // before the game's own key handling so Enter doesn't also reach a menu.
 function setupFullscreen() {
   const stage = $('stage');
-  const active = () => document.fullscreenElement || document.webkitFullscreenElement;
-  const toggle = () => {
-    if (active()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    else (stage.requestFullscreen || stage.webkitRequestFullscreen).call(stage)?.catch?.(() => {});
+  const active = () => document.fullscreenElement || document.webkitFullscreenElement || stage.classList.contains('expanded');
+  const toggle = async () => {
     $('canvas').focus();
+    const request = stage.requestFullscreen || stage.webkitRequestFullscreen;
+    if (stage.classList.contains('expanded')) {
+      stage.classList.remove('expanded');
+      sync();
+      return;
+    }
+    if (active()) return (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    // Some mobile browsers only offer native fullscreen for video.
+    try { if (request) return await request.call(stage); } catch {}
+    stage.classList.add('expanded');
+    sync();
   };
   // the game cycles its cockpit cameras (cockpit, nose, TV cockpit) on Insert, which Mac keyboards lack, and its broadcast cameras on Home
   // (fn + Left on a Mac); the button taps Insert
@@ -924,7 +1002,6 @@ function setupFullscreen() {
     setTimeout(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Insert' })), 80);   // a tap shorter than a frame is missed
     $('canvas').focus();
   };
-  if (!stage.requestFullscreen && !stage.webkitRequestFullscreen) { $('fs').classList.add('hidden'); return; }
   $('fs').onclick = toggle;
   const swallow = (e) => {
     if (e.code !== 'Enter' && e.code !== 'NumpadEnter') return;
@@ -936,6 +1013,7 @@ function setupFullscreen() {
   window.addEventListener('keydown', swallow, true);
   window.addEventListener('keyup', swallow, true);
   const sync = () => {
+    $('fs').setAttribute('aria-pressed', !!active());
     $('fs-icon').setAttribute('d', active() ? 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5' : 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5');
     $('fs').title = active() ? 'Exit fullscreen (Alt+Enter or Esc)' : 'Fullscreen (Alt+Enter)';
   };
@@ -945,7 +1023,7 @@ function setupFullscreen() {
     const auto = (e) => {
       if ($('panel').classList.contains('hidden') === false || (e.type === 'keydown' && e.code === 'Escape')) return;
       window.removeEventListener('pointerdown', auto, true); window.removeEventListener('keydown', auto, true);
-      if (!active()) toggle();
+      if (!active() && !stage.classList.contains('mobile') && !e.target.closest?.('#game-tools')) toggle();
     };
     window.addEventListener('pointerdown', auto, true); window.addEventListener('keydown', auto, true);
   }

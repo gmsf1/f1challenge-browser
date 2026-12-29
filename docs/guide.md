@@ -70,6 +70,12 @@ The native script regenerates `out_all/`. Run `./tools/translate_f1c.sh` again b
 
 </details>
 
+## Mobile controls
+
+On phones and narrow screens, tap the game menus directly. The gamepad icon shows or hides the driving buttons. Hold a steering arrow with one thumb and **Gas** or **Brake** with the other. **Gear −** and **Gear +** shift down and up. **Menu** sends Esc and **Pause** sends P. These buttons use the default keyboard assignments.
+
+Turn the phone sideways for a larger view. The camera and fullscreen buttons stay visible at the top. If the browser blocks native fullscreen, the game fills the available page and the browser bars may remain visible.
+
 ## Picture quality
 
 On localhost and Cloudflare Pages, move the pointer over the game to reveal **Remastered**. The renderer adds distance haze, local contrast, a filmic tone curve, vehicle paint reflections and soft vehicle shadows. It applies motion blur and ambient occlusion to the scenery before drawing the HUD. The screen-space sun effect is disabled.

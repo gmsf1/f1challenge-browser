@@ -181,6 +181,56 @@
     border-radius: 10px; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); display: none; }
   #kbd-show:hover { color: var(--fg); background: rgba(12, 12, 15, .92); }
   #kbd-show svg { width: 18px; height: 18px; }
+
+  /* Keep the game and both thumbs inside the same fullscreen element. */
+  #stage:not(.mobile) :is(#touch-toggle, #touch-pad), #stage.mobile ~ :is(#kbd, #kbd-show),
+  #stage.mobile #fstip { display: none !important; }
+  body:has(#stage.mobile) { overflow: hidden; }
+  body:has(#stage.mobile) main { padding: 0; min-height: 100dvh; }
+  body #stage.mobile, body #stage.expanded {
+    --edge: clamp(8px, 2.6vmin, 20px);
+    --left: max(var(--edge), env(safe-area-inset-left));
+    --right: max(var(--edge), env(safe-area-inset-right));
+    width: 100%; height: 100dvh; aspect-ratio: auto; border-radius: 0;
+    display: grid; place-items: center; container-type: size;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  }
+  body #stage.mobile:not(:fullscreen):not(.expanded) { height: calc(100dvh - 24px); border-radius: 12px; }
+  #stage.expanded { position: fixed; inset: 0; z-index: 4; }
+  #stage.mobile canvas { width: min(100cqw, 133.333cqh); height: auto; aspect-ratio: 4/3; touch-action: none; }
+  #stage.mobile #game-tools {
+    top: max(var(--edge), env(safe-area-inset-top)); left: var(--left); right: var(--right);
+    bottom: auto; transform: none; gap: 8px;
+  }
+  #stage.mobile #game-tools button { opacity: 1; pointer-events: auto; min-width: 44px; height: 44px; touch-action: manipulation; }
+  #stage.mobile #game-tools #fx { margin-left: auto; }
+  #stage.mobile #fx.hidden + #fs { margin-left: auto; }
+  #game-tools #touch-toggle[aria-pressed="true"] { background: #a61917; border-color: #ff7067; }
+  #touch-pad {
+    position: absolute; left: var(--left); right: var(--right); bottom: max(5vmin, env(safe-area-inset-bottom));
+    display: flex; justify-content: space-between; gap: 12px; pointer-events: none;
+  }
+  #touch-pad > div {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+    width: min(48%, clamp(130px, 39vmin, 212px));
+  }
+  #touch-pad button {
+    touch-action: none; pointer-events: auto; padding: 0; min-height: 44px;
+    border: 1px solid #ffffff50; background: #171b22d9; color: white;
+    font: 750 13px system-ui, sans-serif; text-transform: uppercase; letter-spacing: .04em;
+  }
+  #touch-pad .drive { height: clamp(60px, 19vmin, 102px); border-radius: 16px; }
+  #touch-pad .steer { font: 500 42px/1 system-ui, sans-serif; }
+  #touch-pad .brake { background: #8b1c20e6; border-color: #ff7067; }
+  #touch-pad .gas { background: #006447e6; border-color: #44dbae; }
+  #touch-pad button.held { background: white; color: #101216; transform: scale(.95); }
+  /* On narrower landscape screens leave the bottom row of game menus tappable. */
+  @media (orientation: landscape) and (max-aspect-ratio: 13/6) {
+    #touch-pad { bottom: max(11cqh, env(safe-area-inset-bottom)); }
+  }
+  @media (orientation: portrait) {
+    #stage.mobile canvas { margin-bottom: 12dvh; }
+  }
 </style>
 
 </head>
@@ -190,6 +240,10 @@
     <canvas id="canvas" width="1024" height="768" tabindex="0"></canvas>
     <div id="netstatus" class="hidden"></div>
     <div id="game-tools">
+      <button id="touch-toggle" aria-label="Touch controls" aria-controls="touch-pad" aria-pressed="true" title="Show or hide touch controls">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M8 5h8q4 0 5 6l1 6q0 4-4 2l-3-3H9l-3 3q-4 2-4-2l1-6q1-6 5-6Z"/><path d="M6 11h4m-2-2v4m7-1h.1m2.9-2h.1"/></svg>
+      </button>
       <button id="cam" title="Cycle the cockpit cameras (X or Insert)" aria-keyshortcuts="X Insert" aria-label="Cycle cockpit cameras">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2.5" y="7" width="13" height="10" rx="2"/><path d="M15.5 11l6-3.5v9l-6-3.5"/></svg>
@@ -199,6 +253,20 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path id="fs-icon" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
       </button>
+    </div>
+    <div id="touch-pad" role="group" aria-label="Driving controls">
+      <div>
+        <button data-code="Escape" aria-label="Back or open menu">Menu</button>
+        <button data-code="KeyP">Pause</button>
+        <button data-code="ArrowLeft" class="drive steer" aria-label="Steer left">‹</button>
+        <button data-code="ArrowRight" class="drive steer" aria-label="Steer right">›</button>
+      </div>
+      <div>
+        <button data-code="KeyZ" aria-label="Shift down">Gear −</button>
+        <button data-code="KeyA" aria-label="Shift up">Gear +</button>
+        <button data-code="ArrowDown" class="drive brake">Brake</button>
+        <button data-code="ArrowUp" class="drive gas" aria-label="Accelerate">Gas</button>
+      </div>
     </div>
     <div id="fstip" class="hidden">Press <kbd>Alt</kbd> + <kbd>Enter</kbd> for fullscreen</div>
     <div id="panel">
