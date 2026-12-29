@@ -1,4 +1,4 @@
-"""Build a separate Albert Park and 1999–2002 grid preview."""
+"""Build a separate 1999–2002 preview with 3D trees and upgraded grids."""
 
 import argparse
 import hashlib
@@ -54,92 +54,154 @@ def tall_tree(raw, template):
     return tree(bytes(mesh))
 
 
-def tree(raw):
-    if (
-        len(raw) != 908
-        or raw.find(b"CUBE_MTS", 1) != 212
-        or struct.unpack_from("<8I", raw, 212 + 280) != (1, 328, 2, 392, 2, 464, 0, 496)
-        or not raw[212:].startswith(b"CUBE_MTS_4.10")
-        or struct.unpack_from("<7I", raw, 212 + 328) != (128, 0, 4, 496, 4, 688, 0)
-    ):
-        raise ValueError("Expected an original Albert Park billboard")
-    material = raw[20:28].split(b"\0")[0]
-    if material not in (b"TREEA", b"TREEC", b"TREEF", b"TREPLM"):
-        raise ValueError("Unexpected tree material")
-    palm = material == b"TREPLM"
-    if not palm:
-        raw = raw[:212].replace(material, b"TREEA") + raw[212:]
-    x, _, z = struct.unpack_from("<3f", raw, 212 + 256)
-    angle = (x + z) % math.tau
+def grove(v, faces, angle, species):
+    # Crossed and double-sided quads share a diagonal midpoint, sometimes offset
+    # by a few centimetres to prevent z-fighting. Keep one tree per location.
+    trees = []
+    for face in faces:
+        tri = v[list(face), :3]
+        low, high = tri.min(0), tri.max(0)
+        x, _, z = (low + high) * 0.5
+        height = high[1] - low[1]
+        width = math.hypot(*(high - low)[::2])
+        if height < 1 or width < 0.5:
+            raise ValueError("Expected an upright tree")
+        for j, (tx, tz, w, h, bottom) in enumerate(trees):
+            if math.hypot(x - tx, z - tz) < 0.22 * width:
+                y = min(bottom, float(low[1]))
+                trees[j] = tx, tz, max(width, w), max(bottom + h, float(high[1])) - y, y
+                break
+        else:
+            trees.append((float(x), float(z), width, float(high[1]) - float(low[1]), float(low[1])))
 
-    def model(v, _):
-        width, height = np.ptp(v[:, :2], axis=0)
-        bottom = v[:, 1].min()
-        verts, faces = [], []
-        cut = 0.42 if palm else 0.165
+    verts, tris = [], []
+    for location in trees:
+        add_tree(verts, tris, location, angle, species)
+    return verts, tris
 
-        def vertex(dx, h, dz, normal, u, t, light):
-            color = struct.unpack("<f", bytes([light, light, light, 0]))[0]
-            verts.append([dx, bottom + h * height, dz, *normal, color, 0, u, -t, 0, 0])
 
-        # Bark comes from the continuous band below the first fork on each bitmap.
-        for i in range(9):
-            a = angle + i * math.tau / 8
-            c, s = math.cos(a), math.sin(a)
-            u = 0.5 + (0.022 if palm else 0.016) * math.cos(2 * a)
-            radius = width * (0.033 if palm else 0.022)
-            for h, scale, t in [(0, 1.35, 0.02), (cut * 0.4, 1, cut * 0.4), (cut + 0.06, 0.91, cut - 0.01)]:
-                vertex(c * radius * scale, h, s * radius * scale, (c, 0, s), u, t, int(169 + 35 * c))
+def add_tree(verts, tris, location, angle, species):
+    cx, cz, width, height, bottom = location
+    distant = species == "row"
+    palm = species == "palm"
+    pine = species == "pine"
+    phase = (angle + cx + cz) % math.tau
+    fork = 0.55 if palm else 0.12 if pine else 0.34
+
+    def vertex(x, h, z, normal, u, t, light):
+        color = struct.unpack("<f", bytes([int(light)] * 3 + [0]))[0]
+        verts.append([cx + x * width, bottom + h * height, cz + z * width, *normal, color, 0, u, -t, 0, 0])
+
+    def limb(a, end, reach, radius, start, sides):
+        j = len(verts)
+        for i in range(sides + 1):
+            theta = phase + math.tau * i / sides
+            c, s = math.cos(theta), math.sin(theta)
+            for h, r, offset in [(start, radius, 0), (end, radius * 0.38, reach)]:
+                vertex(
+                    c * r + offset * math.cos(a),
+                    h,
+                    s * r + offset * math.sin(a),
+                    (c, 0, s),
+                    0.50 + 0.009 * c,
+                    0.035 if not offset and h == 0 else 0.13,
+                    175 + 60 * c,
+                )
             if i:
-                for j in (3 * i - 3, 3 * i - 2):
-                    faces.extend([(j, j + 3, j + 1), (j + 1, j + 3, j + 4)])
+                tris.extend([(j, j + 2, j + 1), (j + 1, j + 2, j + 3)])
+                j += 2
 
-        # Tilt the outer crowns away from the centre. Both sides share one material draw.
-        for k in range(3):
-            a = angle + k * math.pi / 3
-            c, s = math.cos(a), math.sin(a)
-            spread = width * (0.50 - 0.025 * k)
-            tilt = width * (0, 0.075, -0.06)[k]
-            j = len(verts)
-            for side in (-1, 1):
-                for t in (cut, 1):
-                    lean = tilt * (t - cut)
-                    vertex(
-                        side * spread * c - lean * s,
-                        t * (1 - 0.018 * k),
-                        side * spread * s + lean * c,
-                        (side * c * 0.6, 0.8, side * s * 0.6),
-                        (side + 1) // 2,
-                        t,
-                        (246 if t == 1 else 175) - 7 * k,
-                    )
-            faces.extend([(j, j + 1, j + 2), (j + 2, j + 1, j + 3), (j + 2, j + 1, j), (j + 3, j + 1, j + 2)])
-        # Stagger smaller boughs around the core so nearby branches move in parallax.
-        if not palm:
-            for k in range(5):
-                a = angle + k * math.tau / 5
+    limb(phase, fork + 0.21, 0, 0.035 if palm else 0.025, 0, 8)
+    if not palm and not pine and not distant:
+        for i in range(5):
+            limb(phase + i * math.tau / 5, 0.52 + 0.06 * (i % 2), 0.21, 0.014, fork - 0.035 + 0.016 * i, 5)
+
+    # Wrap an uneven crown around the trunk. The outer boughs below break
+    # up the silhouette and reveal darker leaves behind gaps in the canopy.
+    if not palm and not distant:
+        rings = (
+            ((0.16, 0.20), (0.40, 0.15), (0.66, 0.095), (0.85, 0.025))
+            if pine
+            else ((0.45, 0.115), (0.55, 0.235), (0.69, 0.21), (0.80, 0.09))
+        )
+        first = len(verts)
+        for level, (h, radius) in enumerate(rings):
+            for i in range(9):
+                a = phase + i * math.tau / 8 + level * 0.21
                 c, s = math.cos(a), math.sin(a)
-                j = len(verts)
-                base = 0.19 + 0.19 * math.sin(3 * a) ** 2
-                for side in (-1, 1):
-                    for top in (0, 1):
-                        reach = 0.29 - 0.09 * top
-                        vertex(
-                            width * (reach * c - side * 0.195 * s),
-                            base + 0.46 * top,
-                            width * (reach * s + side * 0.195 * c),
-                            (c * 0.8, 0.6, s * 0.8),
-                            (side + 1) / 2,
-                            cut + (1 - cut) * top,
-                            int(165 + 58 * top + 23 * c),
-                        )
-                faces.extend(
+                r = radius * (1 + 0.15 * math.sin(3 * a + level))
+                vertex(
+                    r * c,
+                    h + 0.025 * math.cos(5 * a),
+                    r * s,
+                    (0.8 * c, 0.6, 0.8 * s),
+                    0.5 + 0.32 * math.cos(i * math.pi / 2),
+                    h,
+                    116 + 31 * level + 25 * c,
+                )
+                if level and i:
+                    j = first + level * 9 + i - 10
+                    tris.extend([(j, j + 1, j + 9), (j + 9, j + 1, j + 10)])
+
+    for i in range(8 if distant else 14):
+        a = phase + i * 2.39996
+        c, s = math.cos(a), math.sin(a)
+        upper = i >= (4 if distant else 7)
+        reach = (0.39 if upper else 0.51) * (0.95 + 0.07 * math.sin(7 * a))
+        if palm:
+            base, top, spread = 0.49, 0.83 if not upper else 1, 0.15
+        elif pine:
+            base, top, spread = (0.43, 1, 0.22) if upper else (0.065, 0.70, 0.37)
+        else:
+            base, top, spread = (0.53, 1, 0.27) if upper else (0.34, 0.82, 0.315)
+        j = len(verts)
+        # Fold each bough back at both edges and tilt it out from the core.
+        for side in (-1, 0, 1):
+            for high in (0, 1):
+                h = top if high else base
+                if i != 7 and high:
+                    h -= 0.075 * math.sin(2 * a) ** 2
+                r = reach * ((0.70 if high else 0.34) if palm else (0.46 if high else 0.81))
+                if not palm and not pine:
+                    r = reach * (0.83 if high else 0.65)
+                r -= 0.115 * abs(side)
+                vertex(
+                    c * r - s * spread * side,
+                    h,
+                    s * r + c * spread * side,
+                    (c * 0.8, 0.6, s * 0.8),
+                    (side + 1) / 2,
+                    1 if high else 0.42 if palm else 0.06 if pine else 0.17,
+                    (219 if high else 130) + 30 * c + 6 * side,
+                )
+            if side > -1:
+                tris.extend(
                     [(j, j + 1, j + 2), (j + 2, j + 1, j + 3), (j + 2, j + 1, j), (j + 3, j + 1, j + 2)]
                 )
-        assert np.ptp(np.asarray(verts)[:, 2]) > 0.5 * width
-        return verts, faces
+                j += 2
 
-    return remodel(raw, 0, model)
+
+def tree(raw, species="elm"):
+    start = raw.index(b"CUBE_MTS", 1)
+    if not raw.startswith(b"CUBE_MTS_4.10") or not raw[start:].startswith(b"CUBE_MTS_4.10"):
+        raise ValueError("Expected a 4.10 tree mesh")
+    if species == "row":
+        for letter, texture in zip(b"ABC", (b"TREEA", b"TREEF", b"TREEC"), strict=True):
+            old = b"TREWALL" + bytes([letter])
+            raw = (
+                raw[:start]
+                .replace(old + b".BMP", texture + b".BMP" + bytes(3))
+                .replace(old, texture + bytes(3))
+                + raw[start:]
+            )
+    count, table = struct.unpack_from("<2I", raw, start + 280)
+    x, _, z = struct.unpack_from("<3f", raw, start + 256)
+    for i in range(count):
+        flags, index = struct.unpack_from("<2I", raw, start + table + 64 * i)
+        if flags != 128 or index != i:
+            raise ValueError("Unexpected tree material")
+        raw = remodel(raw, i, lambda v, f: grove(v, f, x + z, species))
+    return raw
 
 
 def steering(v, faces, team, controls):
@@ -470,26 +532,90 @@ def upgrade_team(source, dest):
     repack(source, dest, edits, paint_strength=0.19 if team == "McLaren" else 0.12)
 
 
-def build(game):
-    park = game / "SeasonData/Circuits/Australia"
-    scene = park / "2002_Albert_Park/2002_Albert_Park.SCN"
-    scn = scene.read_bytes()
-    pattern = (
-        rb"Billboard=True( VisGroups=\(\d+\)\s+MeshFile=(bf?tree\w*\.MTS) CollTarget=False HATTarget=False)"
-    )
-    trees = {n.decode().upper(): tree for _, n in re.findall(pattern, scn, re.IGNORECASE)}
-    if len(trees) != 91 or b"MASFile=AUSTRALIA.MAS" not in scn or b"MASFile=AUSTRALIAMAP.MAS" not in scn:
-        raise ValueError("Expected the original 2002 Albert Park scene")
-    data, base, entries = mas.read(park / "Australia.mas")
-    template = mas.blob(data, base, next(e for e in entries if e["name"] == "BTREE05.MTS"))
-    for name in trees:
-        if name.startswith("BFTREE"):
-            trees[name] = lambda raw: tall_tree(raw, template)
-    # All four seasons share the original archives. Only the 2002 scene references these copies.
-    repack(park / "Australia.mas", park / "PARK02.MAS", trees)
+# Only single-tree texture layouts. Keep mixed scenery, shadows and collision meshes intact.
+TREE_MAPS = {
+    "Australia": "TREEA TREEC TREEF TREPLM TREWALLA TREWALLB TREWALLC",
+    "Austria": "TREEA TREEB",
+    "Belgium": "TREEG TREEH TREEI",
+    "Canada": "TREE01 TREE03 TREE04",
+    "Europe": "PTREE",
+    "France": "TREEA TREEB",
+    "Germany": "TREEN",
+    "Hungary": "TREE01 TREE02",
+    "Italy": "TREEC TREED",
+    "Japan": "TREE3 TREE5 TREE6",
+    "Malaysia": "TREEA TREEB TREEC",
+    "Monaco": "TREEE",
+    "San_Marino": "TREEA TREEF PTREE",
+    "United_States": "TREEA TREEB TREEI",
+}
+
+
+def build_trees(game):
+    circuits = game / "SeasonData/Circuits"
+    for place, materials in TREE_MAPS.items():
+        root = circuits / place
+        archives = {place.lower(), "2000_monza", "2001_hockenheim", "2001_nurburgring"}
+        fixed = set()
+        for path in sorted(root.rglob("*.[Mm][Aa][Ss]")):
+            if path.stem.lower() not in archives:
+                continue
+            data, base, entries = mas.read(path)
+            edits = {}
+            if place == "Australia":
+                template = mas.blob(data, base, next(e for e in entries if e["name"] == "BTREE05.MTS"))
+            for entry in entries:
+                name = entry["name"]
+                if place == "Australia" and name.startswith("BFTREE"):
+                    edits[name] = lambda raw, template=template: tall_tree(raw, template)
+                    continue
+                if not re.fullmatch(r"(?:(?:LP|B|P)?TREE(?:[ADFPX]|TREE|WALL)?\d*|TRESTMP\d+)\.MTS", name):
+                    continue
+                raw = mas.blob(data, base, entry)
+                count = struct.unpack_from("<I", raw, 16)[0]
+                if not raw.startswith(b"CUBE_MTS_4.10") or raw.index(b"CUBE_MTS", 1) != 20 + count * 192:
+                    continue
+                textures = {
+                    raw[i : i + 32].split(b"\0")[0].decode("latin1") for i in range(20, 20 + count * 192, 192)
+                }
+                if not textures or not textures.issubset(materials.split()):
+                    continue
+                species = "elm"
+                if name.startswith("LPTREEWALL"):
+                    species = "row"
+                elif place == "Malaysia" or "TREPLM" in textures:
+                    species = "palm"
+                elif (
+                    place in ("Belgium", "Germany")
+                    or "PTREE" in textures
+                    or (place == "Austria" and "TREEA" in textures)
+                ):
+                    species = "pine"
+                edits[name] = lambda raw, kind=species: tree(raw, kind)
+            if edits:
+                print(path.name, len(edits), flush=True)
+                repack(path, path, edits)
+                fixed.update(name.encode() for name in edits)
+        if not fixed or (place == "Australia" and len(fixed) != 156):
+            raise ValueError(f"Unexpected tree set at {place}")
+        for scene in root.glob("*/*.[Ss][Cc][Nn]"):
+            scn = scene.read_bytes()
+
+            def stationary(match, fixed=fixed):
+                if match[1].upper() in fixed:
+                    return match[0].replace(b"Billboard=True", b" " * 14)
+                return match[0]
+
+            updated = re.sub(
+                rb"Billboard=True[^{}]*?MeshFile=(\w+\.MTS)\b", stationary, scn, flags=re.IGNORECASE
+            )
+            if updated != scn:
+                scene.write_bytes(updated)
+
+    atlas = circuits / "Australia/Australiamap.mas"
     repack(
-        park / "Australiamap.mas",
-        park / "PARKMAP.MAS",
+        atlas,
+        atlas,
         {
             "TREEA.BMP": lambda _: foliage("elm.png"),
             "TREPLM.BMP": lambda _: foliage("palm.png"),
@@ -497,10 +623,10 @@ def build(game):
             "TREEC.BMP": lambda _: foliage("elm.png", (0.89, 0.91, 0.76)),
         },
     )
-    scn = re.sub(pattern, rb"\1", scn, flags=re.IGNORECASE)
-    scene.write_bytes(
-        scn.replace(b"AUSTRALIA.MAS", b"PARK02.MAS").replace(b"AUSTRALIAMAP.MAS", b"PARKMAP.MAS")
-    )
+
+
+def build(game):
+    build_trees(game)
 
     for year in range(1999, 2003):
         teams = sorted(game.glob(f"SeasonData/Vehicles/*/{year}_*/TEAM.MAS"))
@@ -539,4 +665,4 @@ if __name__ == "__main__":
         shutil.copytree(game, preview)
         build(preview)
         preview.rename(output)
-    print(f"Albert Park and all 88 cars from 1999–2002 ready in {output}")
+    print(f"Trees at 14 circuits and all 88 cars from 1999–2002 ready in {output}")

@@ -1,6 +1,7 @@
 """Compare a generated four-season preview with its source installation."""
 
 import argparse
+import filecmp
 import math
 import re
 import struct
@@ -38,7 +39,49 @@ def check_nose(old, new):
     assert changed > 0
 
 
+def check_trees(source, preview):
+    changes = Counter()
+    for path in (source / "SeasonData/Circuits").rglob("*"):
+        target = preview / path.relative_to(source)
+        suffix = path.suffix.lower()
+        if suffix not in (".mas", ".scn") or filecmp.cmp(path, target, shallow=False):
+            continue
+        changes[suffix] += 1
+        if suffix == ".scn":
+            old, new = path.read_bytes(), target.read_bytes()
+            flag = b"Billboard=True"
+            assert old.replace(flag, b" " * len(flag)) == new.replace(flag, b" " * len(flag))
+            if "Australia" in path.parts:
+                assert flag not in new
+            continue
+        before, after = unpack(path), unpack(target)
+        assert list(before) == list(after), path
+        for name, raw in after.items():
+            if raw == before[name]:
+                continue
+            if name in {"TREEA.BMP", "TREEC.BMP", "TREEF.BMP", "TREPLM.BMP"}:
+                assert path.name == "Australiamap.mas" and raw.startswith(b"BM")
+                changes["maps"] += 1
+                continue
+            assert name.endswith(".MTS"), name
+            old = before[name].index(b"CUBE_MTS", 1)
+            start = raw.index(b"CUBE_MTS", 1)
+            assert before[name][old + 256 : old + 268] == raw[start + 256 : start + 268], name
+            parts, table = struct.unpack_from("<II", raw, start + 280)
+            assert parts
+            for part in range(parts):
+                count, offset = struct.unpack_from("<II", raw, start + table + 64 * part + 8)
+                assert count > 64, name
+                first = start + offset
+                points = struct.iter_unpack("<3f36x", raw[first : first + count * 48])
+                assert all(max(axis) - min(axis) > 0.1 for axis in zip(*points, strict=True)), name
+            changes["meshes"] += 1
+    assert changes == {".mas": 18, ".scn": 32, "meshes": 1424, "maps": 4}, changes
+    print("Checked 1,424 tree meshes, 4 maps and 32 scenes.")
+
+
 def check(source, preview):
+    check_trees(source, preview)
     cars = Counter()
     maps = noses = 0
     for team in source.glob("SeasonData/Vehicles/*/*/TEAM.MAS"):

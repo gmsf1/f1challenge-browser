@@ -16,7 +16,18 @@ export async function upgrade(file) {
   manifest ??= fetch('/grid/index.json', {signal: AbortSignal.timeout(5000)}).then(r => r.json());
   const digest = (await manifest)[await sha256(source)];
   if (!digest) return file;
-  const response = await fetch('/grid/' + digest + '.bin', {signal: AbortSignal.timeout(15000)});
+  // Scene edits only blank the camera-facing flag on the replacement trees.
+  if (Array.isArray(digest)) {
+    const scene = new Uint8Array(source);
+    const flag = new TextEncoder().encode('Billboard=True');
+    for (const offset of digest) {
+      if (!Number.isInteger(offset) || !flag.every((byte, i) => scene[offset + i] === byte))
+        throw new Error('Invalid tree flag offset');
+      scene.fill(32, offset, offset + flag.length);
+    }
+    return new Blob([scene]);
+  }
+  const response = await fetch('/grid/' + digest + '.bin', {signal: AbortSignal.timeout(60000)});
   const patch = await response.arrayBuffer();
   if (!response.ok || await sha256(patch) !== digest) throw new Error('Invalid graphics patch');
   const delta = await inflate(new Blob([patch]));

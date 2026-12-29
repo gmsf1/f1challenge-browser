@@ -8,11 +8,18 @@ Open [localhost:8014](http://localhost:8014/?autoplay) and refresh to import the
 
 The priority is a realistic 2002 season look, especially Ferrari and McLaren. Keep the glare low. Leave the actual drive to the user. The next useful check is a moving cockpit and exterior comparison in daylight, followed by a full grid frame-time check. Check the second drivers' number panels up close. The still captures do not establish pace under load.
 
+## Track trees
+
+- Albert Park now uses 156 rebuilt meshes in all four seasons, including groups and perimeter rows. Look at the 200 m board before the Bridgestone bridge. See the [same-camera comparison](work/trees/comparison.jpg) and [Cloudflare preview](work/trees/cloudstreampit.jpg). These stationary views use a different garage position in an isolated test copy. The local game retains its normal start positions.
+- The preview changes 1,424 tree meshes at 14 venues, four Australian foliage maps and 32 scenes. Trunks, limbs and folded, textured foliage stay fixed as the camera turns. Brazil, Spain, Great Britain, mixed scenery and background art are unchanged. There is no wind animation.
+- Both input sets passed the geometry checks and the [Pages patch](docs/guide.md#graphics-patches-on-pages) comparison for 63 archives and 32 scenes each. All 50 changed circuit files matched over HTTP on 8014. The local server uses standard archive names. Old PARK02 and PARKMAP copies are unused. A changed local manifest triggers a fresh browser import, which can reset browser-only saves.
+- Set `GRID_PATCHES=work/trees/grid` when running `./cloud/prepare.sh`. Pages applies deltas and scene flag offsets by exact input hash as the game reads the files. Only the browser build and graphics patches are public. A missing or modified archive may leave part of a track unpatched.
+
 ## Four-season update
 
 - `4293fac` extends the liveries, materials and wheel controls to 44 teams across four seasons. It joins the upper McLaren seam and corrects cockpit and exterior highlights on both cars each year. The F2000 and C21 shadow wings use an extra texture slot.
 - Both `work/seasons/run_web` and `work/seasons/remastered` passed `tests/check_grid.py` against their sources. Each contains 88 cars, 130 updated maps and 16 corrected McLaren meshes. After restarting 8014, all 44 served archives matched the remastered build byte for byte.
-- The [Pages patches](docs/guide.md#car-patches-on-pages) are in `work/seasons/grid`. Set `GRID_PATCHES=work/seasons/grid` when running `./cloud/prepare.sh`. The worker waits for the first read because the game checks all four seasons at startup. Both input sets passed the 45-archive content comparison. The shared tyre archive uses the same patch for both. The full game, profiles and Albert Park tree changes stay local.
+- The earlier car-only patches were staged in `work/seasons/grid`. The worker waits for the first read because the game checks all four seasons at startup. Both input sets passed the 45-archive content comparison. The shared tyre archive uses the same patch for both.
 - Verified 102 production assets against the staged files. Edge loaded the 2002 McLaren at the A1-Ring from a streamed folder on preview and a persistent folder in production. X cycled overhead, nose and cockpit views. See [local](work/seasons/localcamera.jpg) and [production](work/seasons/livecamera.jpg) captures. These were stationary checks. Full-grid race performance remains unmeasured.
 - The deployed launcher and visitor counter include existing working-tree changes preserved from the previous production site. They remain outside the graphics commit.
 

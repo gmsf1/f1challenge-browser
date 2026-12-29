@@ -28,11 +28,20 @@ function unpack(data) {
 
 const mod = new Blob(['different archive']);
 assert.equal(await upgrade(mod), mod);
-let count = 0;
-for await (const path of glob(['SeasonData/Vehicles/*/*/TEAM.MAS', 'SeasonData/Vehicles/cmaps.mas'], {cwd: source})) {
-  const result = await upgrade(new Blob([await readFile(source + '/' + path)]));
-  const actual = Buffer.from(await result.arrayBuffer());
+let count = 0, scenes = 0;
+const patterns = ['SeasonData/Vehicles/*/*/TEAM.MAS', 'SeasonData/Vehicles/cmaps.mas', 'SeasonData/Circuits/**/*'];
+for await (const path of glob(patterns, {cwd: source})) {
+  if (!/\.(mas|scn)$/i.test(path)) continue;
+  const original = await readFile(source + '/' + path);
   const expected = await readFile(preview + '/' + path);
+  if (original.equals(expected)) continue;
+  const result = await upgrade(new Blob([original]));
+  const actual = Buffer.from(await result.arrayBuffer());
+  if (/\.scn$/i.test(path)) {
+    assert(actual.equals(expected), path);
+    scenes++;
+    continue;
+  }
   assert.equal(actual.readUInt32LE(20) - actual.length, expected.readUInt32LE(20) - expected.length);
   const files = unpack(actual);
   const target = unpack(expected);
@@ -40,5 +49,6 @@ for await (const path of glob(['SeasonData/Vehicles/*/*/TEAM.MAS', 'SeasonData/V
   for (const [name, bytes] of files) assert(bytes.equals(target.get(name)), path + ' ' + name);
   count++;
 }
-assert.equal(count, 45);
-console.log(source, 'all 45 patched archives match the preview contents');
+assert.equal(count, 63);
+assert.equal(scenes, 32);
+console.log(source, count, 'archives and', scenes, 'scenes match the preview');

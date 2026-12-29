@@ -4,11 +4,12 @@ if (ENVIRONMENT_IS_PTHREAD) {
   const openFile = wasmfsOPFSGetOrCreateFile;
   wasmfsOPFSGetOrCreateFile = async (parent, name, create) => {
     const id = await openFile(parent, name, create);
-    if (id < 0 || create || !/\.(mas|bik|wav|bmp|tga|mp3|dds)$/i.test(name)) return id;
+    if (id < 0 || create || !/\.(mas|scn|bik|wav|bmp|tga|mp3|dds)$/i.test(name)) return id;
     const handle = wasmfsOPFSFileHandles.get(id);
     const file = await handle.getFile();
     const ref = file.size <= 96 && /^rc-asset:([a-f0-9-]{36}):(\d+):(\d+)$/.exec(await file.text());
-    const grid = location.hostname.endsWith('.pages.dev') && /^(team|cmaps)\.mas$/i.test(name);
+    const grid = location.hostname.endsWith('.pages.dev') &&
+      (/\.scn$/i.test(name) || /^(team|cmaps|australia(map)?|austria|belgium|canada|europe|france|germany|hungary|italy|japan|malaysia|monaco|san_marino|united_states|2000_monza|2001_hockenheim|2001_nurburgring)\.mas$/i.test(name));
     if (!ref && !grid) return id;
     // Startup stats every season. Only fetch a patch once the game reads the archive.
     let patched;
