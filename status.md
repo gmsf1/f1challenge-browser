@@ -1,22 +1,30 @@
-# 2002 graphics handoff
+# 1999–2002 graphics handoff
 
-Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. The preview and comparison captures are local. No graphics push or Cloudflare deployment was made.
+Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [49c2a042](https://49c2a042.f1challenge.pages.dev/) serves graphics commit `4293fac` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
 
 ## Resume here
 
-Open [localhost:8014](http://localhost:8014/?autoplay) and refresh to import the updated archives. The active copy is `work/park2/game`. Keep 8014 as the only game server. If stopped, restart from the repository root with `python3 web/serve.py --port 8014 --game work/park2/game`. The preview defaults to Toyota #25. Select the 2002 team and driver under Test Day.
+Open [localhost:8014](http://localhost:8014/?autoplay) and refresh to import the updated archives. The active copy is `work/park2/game`. Keep 8014 as the only game server. If stopped, restart from the repository root with `python3 web/serve.py --port 8014 --game work/park2/game`. The preview defaults to Toyota #25. Select a season, team and driver under Test Day. **X** cycles the driving cameras alongside Insert and the camera button. The local GMS profile has no X assignment and keeps C for TC override.
 
 The priority is a realistic 2002 season look, especially Ferrari and McLaren. Keep the glare low. Leave the actual drive to the user. The next useful check is a moving cockpit and exterior comparison in daylight, followed by a full grid frame-time check. Check the second drivers' number panels up close. The still captures do not establish pace under load.
 
-## Changes
+## Four-season update
+
+- `4293fac` extends the liveries, materials and wheel controls to 44 teams across four seasons. It joins the upper McLaren seam and corrects cockpit and exterior highlights on both cars each year. The F2000 and C21 shadow wings use an extra texture slot.
+- Both `work/seasons/run_web` and `work/seasons/remastered` passed `tests/check_grid.py` against their sources. Each contains 88 cars, 130 updated maps and 16 corrected McLaren meshes. After restarting 8014, all 44 served archives matched the remastered build byte for byte.
+- The [Pages patches](docs/guide.md#car-patches-on-pages) are in `work/seasons/grid`. Set `GRID_PATCHES=work/seasons/grid` when running `./cloud/prepare.sh`. The worker waits for the first read because the game checks all four seasons at startup. Both input sets passed the 45-archive content comparison. The shared tyre archive uses the same patch for both. The full game, profiles and Albert Park tree changes stay local.
+- Verified 102 production assets against the staged files. Edge loaded the 2002 McLaren at the A1-Ring from a streamed folder on preview and a persistent folder in production. X cycled overhead, nose and cockpit views. See [local](work/seasons/localcamera.jpg) and [production](work/seasons/livecamera.jpg) captures. These were stationary checks. Full-grid race performance remains unmeasured.
+- The deployed launcher and visitor counter include existing working-tree changes preserved from the previous production site. They remain outside the graphics commit.
+
+## Earlier 2002 work
 
 - `6602df7` adjusts the WebGPU paint reflections and sun highlight. Remastered applies this pass across seasons. The HUD is separate.
 - `a98795b` builds the local Albert Park preview and 2002 cars. The paint and wheel coordinates are in [tools/grid_2002.py](tools/grid_2002.py). The builder [tools/park_preview.py](tools/park_preview.py) reads each vehicle's selected livery and mesh. McLaren and Minardi use one body and wing map per driver. The other teams share their maps. Preserve driver-specific UVs.
 - The broad pink patch on the Ferrari persisted when testing the original Specular and Environment Map switches separately. Reducing the body and wing material specular RGB removed most of it. The preview uses 0.12 on the painted cars and 0.19 on McLaren. Leave the exponent, other materials and display faces alone.
-- All 22 steering wheels have raised controls. The #25 Toyota alone gets the reshaped rear wing. The preview includes the 91 Albert Park trees and shared dry tread maps. The [guide](docs/guide.md#albert-park-and-the-2002-grid) covers the builds, photo links and scope.
+- All 22 steering wheels have raised controls. The #25 Toyota alone gets the reshaped rear wing. The preview includes the 91 Albert Park trees and shared dry tread maps. The [guide](docs/guide.md#albert-park-and-the-19992002-grids) covers the builds, photo links and scope.
 - `97db561` adds [tests/check_grid.py](tests/check_grid.py). Run it against the matching source and preview. Build again into a fresh folder from `work/remastered` or `work/run_web`. Applying the transforms twice is unsupported.
 
-## Verification and evidence
+## Earlier 2002 verification and evidence
 
 - Clean builds from both sources passed the archive comparison for 22 drivers, 26 bitmaps, wheel geometry and unchanged earlier season team archives. All 11 local HTTP archives matched the remastered build byte for byte.
 - `PROFILE=host/profile.f1c.h ./build_web.sh` built browser and Node outputs. WebGPU compilation reported no shader diagnostics. The camera motion, frame pacing and car shadow C tests passed.
