@@ -1,6 +1,6 @@
 # 1999–2002 graphics handoff
 
-Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [49c2a042](https://49c2a042.f1challenge.pages.dev/) serves graphics commit `4293fac` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
+Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [e350ad44](https://e350ad44.f1challenge.pages.dev/) serves graphics commit `635b280` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
 
 ## Resume here
 
@@ -10,6 +10,7 @@ The priority is a realistic 2002 season look, especially Ferrari and McLaren. Ke
 
 ## Track trees
 
+- Verified all 120 files on production against the staged build. Edge rendered 2002 Albert Park with [local auto-import](work/trees/localpit.jpg), a streamed folder on preview and a [persistent stock import on production](work/trees/livepit.jpg). All four Australian scenes reference the 156 rebuilt meshes with no seasonal overrides. The production and local stationary captures reached 60 FPS. Race performance is unverified.
 - Albert Park now uses 156 rebuilt meshes in all four seasons, including groups and perimeter rows. Look at the 200 m board before the Bridgestone bridge. See the [same-camera comparison](work/trees/comparison.jpg) and [Cloudflare preview](work/trees/cloudstreampit.jpg). These stationary views use a different garage position in an isolated test copy. The local game retains its normal start positions.
 - The preview changes 1,424 tree meshes at 14 venues, four Australian foliage maps and 32 scenes. Trunks, limbs and folded, textured foliage stay fixed as the camera turns. Brazil, Spain, Great Britain, mixed scenery and background art are unchanged. There is no wind animation.
 - Both input sets passed the geometry checks and the [Pages patch](docs/guide.md#graphics-patches-on-pages) comparison for 63 archives and 32 scenes each. All 50 changed circuit files matched over HTTP on 8014. The local server uses standard archive names. Old PARK02 and PARKMAP copies are unused. A changed local manifest triggers a fresh browser import, which can reset browser-only saves.
