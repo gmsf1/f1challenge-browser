@@ -1186,6 +1186,7 @@ static WGPURenderPipeline pipeline_for(const PKey *k) {
 
 static WGPUTextureView g_tgt_color, g_tgt_depth;   /* attachments of the current pass target (NULL: back buffer) */
 static uint32_t g_tgt_w, g_tgt_h, g_tgt_lw = 640, g_tgt_lh = 480;   /* GPU size and Direct3D size */
+static uint32_t g_game_w = 640, g_game_h = 480;   /* logical back buffer, excluding offscreen targets */
 static GSurf *g_tgt_gs;                                 /* NULL when drawing to the back buffer */
 static WGPUTexture g_tgt_dtex;                          /* the texture behind the target's depth view (NULL: the device's own, g_depth) */
 
@@ -1354,7 +1355,10 @@ static void exec_target(const CmdTarget *c) {
     WGPUTexture dtex = NULL;
     uint32_t w, h;
     if (c->color_id) { gs = gsurf(c->color_id, c->color_w, c->color_h, 0); color = gs->view; w = gs->w; h = gs->h; }
-    else { color = g_bb_view; w = (uint32_t)g_surf_w; h = (uint32_t)g_surf_h; }
+    else {
+        color = g_bb_view; w = (uint32_t)g_surf_w; h = (uint32_t)g_surf_h;
+        g_game_w = c->lw; g_game_h = c->lh;
+    }
     if (!c->color_id && !c->depth_id) depth = g_depth_view;
     else if (c->depth_id) {
         GSurf *gd = gsurf(c->depth_id, c->depth_w, c->depth_h, 1);
@@ -1935,6 +1939,8 @@ EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present, double now) {
 }
 
 EMSCRIPTEN_KEEPALIVE void rc_set_canvas_size(int w, int h) { g_window_w = w; g_window_h = h; }
+EMSCRIPTEN_KEEPALIVE uint32_t rc_game_width(void) { return g_game_w; }
+EMSCRIPTEN_KEEPALIVE uint32_t rc_game_height(void) { return g_game_h; }
 
 static void on_web_device(WGPURequestDeviceStatus st, WGPUDevice d, WGPUStringView msg, void *u1, void *u2) {
     (void)u1; (void)u2;

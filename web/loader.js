@@ -427,56 +427,75 @@ function hookInput(M, net) {
   };
   window.addEventListener('keydown', key(true));
   window.addEventListener('keyup', key(false));
-  // F1 Challenge shows a real Windows cursor (host/cursor.c turns it into the canvas's CSS cursor), so the system
-  // pointer stays visible and tracks the mouse: no pointer lock. The game's window is 640x480 and the picture is
-  // letterboxed into the canvas, so convert the pointer to game pixels and send both the position and the motion.
-  const GAME_W = 640, GAME_H = 480;
+  // Undo CSS scaling and the renderer's centred 4:3 viewport, then map each
+  // axis to the imported game's Direct3D mode (which may itself be widescreen).
   let lastX = null, lastY = null;
-  const toGame = (e) => {
-    const r = canvas.getBoundingClientRect();
-    const s = Math.min(r.width / GAME_W, r.height / GAME_H);
-    const x = (e.clientX - r.left - (r.width - GAME_W * s) / 2) / s;
-    const y = (e.clientY - r.top - (r.height - GAME_H * s) / 2) / s;
-    return [Math.max(0, Math.min(GAME_W - 1, Math.round(x))), Math.max(0, Math.min(GAME_H - 1, Math.round(y)))];
+  const pixel = (pos, size, visible, game) => {
+    const value = (pos * size - Math.floor((size - visible) / 2)) * game / visible;
+    return Math.max(0, Math.min(game - 1, Math.floor(value)));
   };
   const moveTo = (e) => {
-    const [x, y] = toGame(e);
+    const r = canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const w = Math.min(canvas.width, Math.floor(canvas.height * 4 / 3));
+    const h = Math.min(canvas.height, Math.floor(canvas.width * 3 / 4));
+    const x = pixel((e.clientX - r.left) / r.width, canvas.width, w, M._rc_game_width());
+    const y = pixel((e.clientY - r.top) / r.height, canvas.height, h, M._rc_game_height());
     M._input_mouse_pos(x, y);
     if (lastX !== null && (x !== lastX || y !== lastY)) M._input_mouse_move(x - lastX, y - lastY);
     lastX = x; lastY = y;
   };
-  canvas.addEventListener('mouseenter', (e) => { lastX = null; moveTo(e); });
-  canvas.addEventListener('mousemove', moveTo);
-  // The menu needs a frame to hover the target before it will accept a click.
-  let touch, press, lift;
+  let touch;
   const cancel = () => {
-    if (!touch) return;
-    clearTimeout(press);
-    clearTimeout(lift);
-    if (touch.down) M._input_mouse_button(0, 0);
+    if (touch?.down) M._input_mouse_button(0, 0);
     touch = null;
   };
+  canvas.addEventListener('pointerenter', () => { lastX = null; });
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.pointerType !== 'touch') return;
-    e.preventDefault();
-    if (!e.isPrimary) return;
-    cancel();
+    if (e.pointerType === 'touch') {
+      e.preventDefault();
+      if (!e.isPrimary) return;
+      cancel();
+      touch = { id: e.pointerId, x: e.clientX, y: e.clientY, frames: 0 };
+    }
+    canvas.setPointerCapture(e.pointerId);
     moveTo(e);
-    touch = { id: e.pointerId, start: performance.now() };
-    press = setTimeout(() => {
+    if (e.pointerType !== 'touch') M._input_mouse_button([0, 2, 1][e.button] ?? 0, 1);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') {
+      if (touch?.id !== e.pointerId) return;
+      // Small finger movements should not turn a tap on a tiny menu icon into a drag.
+      if (!touch.drag && Math.hypot(e.clientX - touch.x, e.clientY - touch.y) < 5) return;
+      touch.drag = true;
+    }
+    moveTo(e);
+  });
+  const release = (e) => {
+    if (e.pointerType !== 'touch') M._input_mouse_button([0, 2, 1][e.button] ?? 0, 0);
+    else if (touch?.id === e.pointerId) {
+      if (e.type === 'pointercancel') cancel();
+      else touch.lifted = true;
+    }
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('lostpointercapture', (e) => {
+    if (touch?.id === e.pointerId && !touch.lifted) cancel();
+  });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('blur', cancel);
+  window.addEventListener('resize', cancel);
+  document.addEventListener('visibilitychange', cancel);
+  // One frame may already be queued. Give the game a frame each to see
+  // hover and press, even when a tap is shorter than a single render.
+  return () => {
+    if (!touch) return;
+    if (++touch.frames === 2) {
       touch.down = true;
       M._input_mouse_button(0, 1);
-    }, 65);
-  });
-  canvas.addEventListener('pointermove', (e) => { if (touch?.id === e.pointerId) moveTo(e); });
-  canvas.addEventListener('pointerup', (e) => {
-    if (touch?.id === e.pointerId) lift = setTimeout(cancel, Math.max(0, 145 - (performance.now() - touch.start)));
-  });
-  canvas.addEventListener('pointercancel', cancel);
-  window.addEventListener('blur', cancel);
-  canvas.addEventListener('mousedown', (e) => { moveTo(e); M._input_mouse_button([0, 2, 1][e.button] ?? 0, 1); });
-  window.addEventListener('mouseup', (e) => M._input_mouse_button([0, 2, 1][e.button] ?? 0, 0));
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    } else if (touch.frames >= 4 && touch.lifted) cancel();
+  };
 }
 
 // Gamepads (Gamepad API, polled every animation frame). Browsers only expose a pad after a button press
@@ -752,7 +771,7 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
     nextHeight = undefined;
     resize();
   }).observe(canvas);
-  hookInput(M, !!session);
+  const inputFrame = hookInput(M, !!session);
   if (lan) lan.attach(M);
   if (session) { session.client.attach(M); showNetStatus(M, session); }
   startAudio(M).catch((e) => console.warn('audio unavailable:', e));
@@ -771,6 +790,7 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
       }
       const start = performance.now();
       if (M._rc_gpu_pump(1, t)) {
+        inputFrame?.();
         nextHeight = budget(t, performance.now() - start, Math.min(canvas.height, canvas.width * 0.75));
         if (starting) {
           starting = false;

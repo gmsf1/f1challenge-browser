@@ -189,15 +189,17 @@
   body:has(#stage.mobile) main { padding: 0; min-height: 100dvh; }
   body #stage.mobile, body #stage.expanded {
     --edge: clamp(8px, 2.6vmin, 20px);
+    --pedal: clamp(60px, 19vmin, 102px);
     --left: max(var(--edge), env(safe-area-inset-left));
     --right: max(var(--edge), env(safe-area-inset-right));
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     width: 100%; height: 100dvh; aspect-ratio: auto; border-radius: 0;
     display: grid; place-items: center; container-type: size;
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
   }
   body #stage.mobile:not(:fullscreen):not(.expanded) { height: calc(100dvh - 24px); border-radius: 12px; }
   #stage.expanded { position: fixed; inset: 0; z-index: 4; }
-  #stage.mobile canvas { width: min(100cqw, 133.333cqh); height: auto; aspect-ratio: 4/3; touch-action: none; }
+  #stage.mobile canvas { width: min(100cqw, calc(100cqh * 4 / 3)); height: auto; aspect-ratio: 4/3; touch-action: none; }
   #stage.mobile #game-tools {
     top: max(var(--edge), env(safe-area-inset-top)); left: var(--left); right: var(--right);
     bottom: auto; transform: none; gap: 8px;
@@ -207,7 +209,9 @@
   #stage.mobile #fx.hidden + #fs { margin-left: auto; }
   #game-tools #touch-toggle[aria-pressed="true"] { background: #a61917; border-color: #ff7067; }
   #touch-pad {
-    position: absolute; left: var(--left); right: var(--right); bottom: max(5vmin, env(safe-area-inset-bottom));
+    position: absolute; left: var(--left); right: var(--right);
+    /* Keep the bottom 11% of the centred game picture clear for menu icons. */
+    bottom: calc(env(safe-area-inset-bottom) + 50cqh - min(39cqh, 29.25cqw));
     display: flex; justify-content: space-between; gap: 12px; pointer-events: none;
   }
   #touch-pad > div {
@@ -219,17 +223,25 @@
     border: 1px solid #ffffff50; background: #171b22d9; color: white;
     font: 750 13px system-ui, sans-serif; text-transform: uppercase; letter-spacing: .04em;
   }
-  #touch-pad .drive { height: clamp(60px, 19vmin, 102px); border-radius: 16px; }
+  #touch-pad .drive { height: var(--pedal); border-radius: 16px; }
   #touch-pad .steer { font: 500 42px/1 system-ui, sans-serif; }
   #touch-pad .brake { background: #8b1c20e6; border-color: #ff7067; }
   #touch-pad .gas { background: #006447e6; border-color: #44dbae; }
   #touch-pad button.held { background: white; color: #101216; transform: scale(.95); }
-  /* On narrower landscape screens leave the bottom row of game menus tappable. */
-  @media (orientation: landscape) and (max-aspect-ratio: 13/6) {
-    #touch-pad { bottom: max(11cqh, env(safe-area-inset-bottom)); }
+  @container (orientation: portrait) {
+    #touch-pad { bottom: calc(env(safe-area-inset-bottom) + var(--edge)); }
+    #stage.mobile canvas {
+      /* Reserve both rows and the toolbar even on square foldable displays. */
+      --top: calc(var(--edge) + 52px);
+      --bottom: calc(var(--edge) + 60px + var(--pedal));
+      width: min(100cqw, calc((100cqh - var(--top) - var(--bottom)) * 4 / 3));
+      margin-block: var(--top) var(--bottom);
+    }
   }
-  @media (orientation: portrait) {
-    #stage.mobile canvas { margin-bottom: 12dvh; }
+  @container (max-width: 300px) {
+    #stage.mobile #game-tools #fx { width: 44px; padding: 0; font-size: 0; }
+    #stage.mobile #fx::after { content: "FX"; font-size: 13px; }
+    #touch-pad button { font-size: 11px; }
   }
 </style>
 
