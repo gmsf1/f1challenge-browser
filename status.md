@@ -1,12 +1,17 @@
 # 1999–2002 graphics handoff
 
-Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [048f07e0](https://048f07e0.f1challenge.pages.dev/) serves performance commit `352ecf4` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
+Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [ca89b0c5](https://ca89b0c5.f1challenge.pages.dev/) serves mobile controls commit `1cf32b8` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
 
 ## Resume here
 
 Open [localhost:8014](http://localhost:8014/?autoplay) and refresh to import the updated archives. The active copy is `work/park2/game`. Keep 8014 as the only game server. If stopped, restart from the repository root with `python3 web/serve.py --port 8014 --game work/park2/game`. The preview defaults to Toyota #25. Select a season, team and driver under Test Day. **X** cycles the driving cameras alongside Insert and the camera button. The local GMS profile has no X assignment and keeps C for TC override.
 
 The priority is a realistic 2002 season look, especially Ferrari and McLaren. Keep the glare low. Leave the actual drive to the user. The next useful checks are frame times during a full lap, a moving cockpit and exterior comparison in daylight and a close look at the second drivers' number panels.
+
+## Mobile controls
+
+- The gamepad button toggles the [touch controls](docs/guide.md#mobile-controls). Mobile fullscreen uses the stage so the buttons stay visible. Browsers without native fullscreen can fill the page.
+- Production and localhost served the same updated HTML and loader. `node tests/mobile.cjs` passed locally and on the deployment URL. Edge phone emulation on 8014 reached the [Albert Park pits](work/mobile/pit.jpg) by touch, changed cameras, registered [steering and gas together](work/mobile/steer.jpg), paused and rotated to [portrait](work/mobile/cockpit.jpg). Physical phones and a complete lap remain untested.
 
 ## Frame pacing and resolution
 
