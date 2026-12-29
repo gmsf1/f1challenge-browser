@@ -74,6 +74,8 @@ The native script regenerates `out_all/`. Run `./tools/translate_f1c.sh` again b
 
 On localhost and Cloudflare Pages, move the pointer over the game to reveal **Remastered**. The renderer adds distance haze, local contrast, a filmic tone curve, vehicle paint reflections and soft vehicle shadows. It applies motion blur and ambient occlusion to the scenery before drawing the HUD. The screen-space sun effect is disabled.
 
+The browser starts at full resolution up to 2× pixel density. When rendering repeatedly misses the 60 FPS target on a large canvas, it reduces the internal dimensions in 20% steps down to a minimum picture height of 1080 pixels. The cars, track meshes and effects stay in place. Resizing the game window or switching fullscreen restores the initial scale.
+
 Append settings to the launcher URL. [Try reduced motion blur with stronger contact shading](https://f1challenge.pages.dev/?rc_motion=0.5&rc_ao=1.2).
 
 | URL option | Effect |

@@ -541,11 +541,28 @@ async function startAudio(M) {
 
 // ------------------------------------------------------------------ run
 
-function sizeCanvas() {
+function sizeCanvas(heightLimit = Infinity) {
   const canvas = $('canvas');
-  const r = canvas.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const r = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2, heightLimit / Math.min(r.height, r.width * 0.75));
   canvas.width = Math.max(640, Math.round(r.width * dpr));
   canvas.height = Math.max(480, Math.round(r.height * dpr));
+}
+
+// Only trim resolution when rendering repeatedly blocks the display. Ignore loading
+// gaps, slow simulation and isolated hitches. A window resize restores full detail.
+function renderBudget() {
+  let first = 0, last = 0, frames = 0, busy = 0;
+  return (time, cost, height) => {
+    if (time - last > 500) frames = busy = 0;
+    if (!frames) first = time;
+    last = time;
+    if (cost > 14) busy++;
+    if (++frames < 31 && (busy < 8 || time - first < 800)) return;
+    const reduce = busy >= 8 && time - first > 540 && height > 1080;
+    frames = busy = 0;
+    if (reduce) return Math.max(1080, Math.round(height * 0.8));
+  };
 }
 
 // A netplay session: every peer starts from the same empty saves folder, kept apart from this browser's
@@ -698,7 +715,16 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
   M._rc_rtshadow(0);
   if (LOCAL_DEV || PAGES) effectButton($('fx'), params.get('rc_realism') !== '0', M._rc_realism);
   M._rc_gpu_init(canvas.width, canvas.height);
-  new ResizeObserver(() => { sizeCanvas(); M._rc_set_canvas_size(canvas.width, canvas.height); }).observe(canvas);
+  let budget = renderBudget(), nextHeight;
+  const resize = limit => {
+    sizeCanvas(limit);
+    M._rc_set_canvas_size(canvas.width, canvas.height);
+  };
+  new ResizeObserver(() => {
+    budget = renderBudget();
+    nextHeight = undefined;
+    resize();
+  }).observe(canvas);
   hookInput(M, !!session);
   if (lan) lan.attach(M);
   if (session) { session.client.attach(M); showNetStatus(M, session); }
@@ -712,7 +738,13 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
   const frame = (t) => {
     poll(M);
     if (!session || t >= due - 4) {
+      if (nextHeight) {
+        resize(nextHeight);
+        nextHeight = undefined;
+      }
+      const start = performance.now();
       if (M._rc_gpu_pump(1, t)) {
+        nextHeight = budget(t, performance.now() - start, Math.min(canvas.height, canvas.width * 0.75));
         if (starting) {
           starting = false;
           clearTimeout(slowStart);

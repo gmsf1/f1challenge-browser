@@ -11,6 +11,7 @@
 #include "render_cmd.h"
 #include "camera_motion.h"
 
+#include <assert.h>
 #include <math.h>
 #include <webgpu/webgpu.h>
 #include <unistd.h>
@@ -134,21 +135,19 @@ static const char *WGSL_FF =
 "}\n"
 "@fragment fn fs(i: VO) -> @location(0) vec4<f32> {\n"
 "  var cur = i.diffuse;\n"
-"  let uv0 = uvsel(i, u.st0b.z);\n"
-"  let uv1 = uvsel(i, u.st1b.z);\n"
-"  let uv2 = uvsel(i, u.st2b.z);\n"
-"  let uv3 = uvsel(i, u.st3b.z);\n"
-"  let tx0 = textureSample(tex0, smp0, uv0);\n"
-"  let tx1 = textureSample(tex1, smp1, uv1);\n"
-"  let tx2 = textureSample(tex2, smp2, uv2);\n"
-"  let tx3 = textureSample(tex3, smp3, uv3);\n"
 "  if (u.st0.x != 1u) {\n"
+"    let tx0 = textureSample(tex0, smp0, uvsel(i, u.st0b.z));\n"
 "    cur = stage(u.st0, u.st0b, cur, tx0, i.diffuse, i.specular);\n"
 "    if (u.st1.x != 1u) {\n"
+"      let tx1 = textureSample(tex1, smp1, uvsel(i, u.st1b.z));\n"
 "      cur = stage(u.st1, u.st1b, cur, tx1, i.diffuse, i.specular);\n"
 "      if (u.st2.x != 1u) {\n"
+"        let tx2 = textureSample(tex2, smp2, uvsel(i, u.st2b.z));\n"
 "        cur = stage(u.st2, u.st2b, cur, tx2, i.diffuse, i.specular);\n"
-"        if (u.st3.x != 1u) { cur = stage(u.st3, u.st3b, cur, tx3, i.diffuse, i.specular); }\n"
+"        if (u.st3.x != 1u) {\n"
+"          let tx3 = textureSample(tex3, smp3, uvsel(i, u.st3b.z));\n"
+"          cur = stage(u.st3, u.st3b, cur, tx3, i.diffuse, i.specular);\n"
+"        }\n"
 "      }\n"
 "    }\n"
 "  }\n"
@@ -183,7 +182,7 @@ static WGPUBindGroupLayout g_bgl_u, g_bgl_t;
 static WGPUPipelineLayout g_pl;
 static WGPUBuffer g_vbuf, g_ubuf;
 static uint32_t g_vpos, g_upos;
-#define VBUF_SIZE (32u << 20)
+#define VBUF_SIZE ((32u << 20) / sizeof(CVert) * sizeof(CVert))
 #define UBUF_SIZE (8u << 20)
 #define USTRIDE 512u
 #ifdef __EMSCRIPTEN__
@@ -197,6 +196,8 @@ static WGPUSampler g_samplers[1024];   /* indexed by sampler key: never evicted 
 static WGPUCommandEncoder g_enc;
 static WGPURenderPassEncoder g_pass;
 static uint32_t g_vehicle_ref;
+static WGPURenderPipeline g_bound_pipeline;
+static float g_viewport[6];
 static uint32_t g_batch = 1;
 static int g_frame_open;
 
@@ -1297,6 +1298,10 @@ static void begin_pass(uint32_t clear, uint32_t color, float z, uint32_t stencil
     rp.depthStencilAttachment = &da;
     g_pass = wgpuCommandEncoderBeginRenderPass(g_enc, &rp);
     g_vehicle_ref = 0;
+    g_bound_pipeline = NULL;
+    /* Vertex and index data share the batch buffer. Draw offsets select each mesh. */
+    wgpuRenderPassEncoderSetVertexBuffer(g_pass, 0, g_vbuf, 0, VBUF_SIZE);
+    wgpuRenderPassEncoderSetIndexBuffer(g_pass, g_vbuf, WGPUIndexFormat_Uint32, 0, VBUF_SIZE);
 }
 
 /* ------------------------------------------------------------------ render targets */
@@ -1322,23 +1327,28 @@ static WGPUTexture g_scratch_tex;   /* the texture behind the view scratch_depth
 static WGPUTextureView scratch_depth(uint32_t w, uint32_t h) {
     static struct { uint32_t w, h; WGPUTexture t; WGPUTextureView v; } cache[8];
     for (int i = 0; i < 8; i++) if (cache[i].t && cache[i].w == w && cache[i].h == h) { g_scratch_tex = cache[i].t; return cache[i].v; }
-    for (int i = 0; i < 8; i++)
-        if (!cache[i].t) {
-            WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
-            td.size = (WGPUExtent3D){ w, h, 1 };
-            td.format = WGPUTextureFormat_Depth24PlusStencil8;
-            td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-            cache[i].t = wgpuDeviceCreateTexture(g_dev, &td);
-            cache[i].v = wgpuTextureCreateView(cache[i].t, NULL);
-            cache[i].w = w; cache[i].h = h;
-            g_scratch_tex = cache[i].t;
-            return cache[i].v;
-        }
-    g_scratch_tex = cache[0].t;
-    return cache[0].v;
+    /* Repeated resizes can exhaust the cache. Never attach a differently sized view. */
+    static unsigned next;
+    unsigned i = next++ % 8;
+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.size = (WGPUExtent3D){ w, h, 1 };
+    td.format = WGPUTextureFormat_Depth24PlusStencil8;
+    td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+    g_scratch_tex = wgpuDeviceCreateTexture(g_dev, &td);
+    WGPUTextureView view = wgpuTextureCreateView(g_scratch_tex, NULL);
+    if (cache[i].t) {
+        rts_forget(cache[i].t);
+        release_view(cache[i].v);
+        retire_texture(cache[i].t);
+    }
+    cache[i].w = w; cache[i].h = h;
+    cache[i].t = g_scratch_tex;
+    cache[i].v = view;
+    return view;
 }
 
 static void exec_target(const CmdTarget *c) {
+    begin_frame();  /* Resize before choosing the matching depth surface. */
     WGPUTextureView color, depth;
     GSurf *gs = NULL;
     WGPUTexture dtex = NULL;
@@ -1527,7 +1537,11 @@ static void exec_draw(const CmdDraw *c) {
     uint32_t n = c->nverts, vertex_bytes = n * (uint32_t)sizeof(CVert);
     uint32_t bytes = vertex_bytes + 4 * c->nindices;
     if (bytes > VBUF_SIZE) { fprintf(stderr, "[wgpu] draw exceeds vertex buffer (%u bytes)\n", bytes); return; }
-    if (g_vpos + bytes > VBUF_SIZE || g_upos + USTRIDE > UBUF_SIZE) { submit(); begin_pass(0, 0, 1.f, 0); }
+    /* Align the next mesh to a whole vertex so baseVertex addresses it exactly. */
+    uint32_t stride = sizeof(CVert);
+    uint32_t padded = (bytes + stride - 1) / stride * stride;
+    if (g_vpos + padded > VBUF_SIZE || g_upos + USTRIDE > UBUF_SIZE) { submit(); begin_pass(0, 0, 1.f, 0); }
+    assert(g_vpos % stride == 0 && g_vpos + padded <= VBUF_SIZE);
 
     PsProgram *ps = c->key.ps ? ps_program(c->key.ps) : NULL;
     WGPUTextureView views[4];
@@ -1593,8 +1607,15 @@ static void exec_draw(const CmdDraw *c) {
         if (vy + vh > g_tgt_h) vh = g_tgt_h - vy;
     }
     if (vw <= 0 || vh <= 0) return;
-    wgpuRenderPassEncoderSetViewport(g_pass, vx, vy, vw, vh, c->minz, c->maxz);
-    wgpuRenderPassEncoderSetPipeline(g_pass, p);
+    float viewport[] = { vx, vy, vw, vh, c->minz, c->maxz };
+    if (!g_bound_pipeline || memcmp(g_viewport, viewport, sizeof viewport)) {
+        wgpuRenderPassEncoderSetViewport(g_pass, vx, vy, vw, vh, c->minz, c->maxz);
+        memcpy(g_viewport, viewport, sizeof viewport);
+    }
+    if (p != g_bound_pipeline) {
+        wgpuRenderPassEncoderSetPipeline(g_pass, p);
+        g_bound_pipeline = p;
+    }
     if (g_vehicle_ref != c->vehicle) {
         wgpuRenderPassEncoderSetStencilReference(g_pass, c->vehicle);
         g_vehicle_ref = c->vehicle;
@@ -1602,13 +1623,12 @@ static void exec_draw(const CmdDraw *c) {
     uint32_t off = g_upos;
     wgpuRenderPassEncoderSetBindGroup(g_pass, 0, g_bg_u, 1, &off);
     wgpuRenderPassEncoderSetBindGroup(g_pass, 1, bg, 0, NULL);   /* owned by the cache */
-    wgpuRenderPassEncoderSetVertexBuffer(g_pass, 0, g_vbuf, g_vpos, vertex_bytes);
-    if (c->nindices) {
-        wgpuRenderPassEncoderSetIndexBuffer(g_pass, g_vbuf, WGPUIndexFormat_Uint32, g_vpos + vertex_bytes, 4 * c->nindices);
-        wgpuRenderPassEncoderDrawIndexed(g_pass, c->nindices, 1, 0, 0, 0);
-    } else wgpuRenderPassEncoderDraw(g_pass, n, 1, 0, 0);
+    uint32_t first = g_vpos / stride;
+    if (c->nindices)
+        wgpuRenderPassEncoderDrawIndexed(g_pass, c->nindices, 1, (g_vpos + vertex_bytes) / 4, first, 0);
+    else wgpuRenderPassEncoderDraw(g_pass, n, 1, first, 0);
     if (g_tgt_gs) g_tgt_gs->gpu_dirty = 1;
-    g_vpos += (bytes + 255) & ~255u;
+    g_vpos += padded;
     g_upos += USTRIDE;
 #ifndef __EMSCRIPTEN__
     if (c->capture_index >= 0) {
@@ -1808,6 +1828,7 @@ void gpu_exec(const CmdHdr *h) {
 
 typedef struct Chunk { uint8_t *buf; size_t len, off; int ends_frame; struct Chunk *next; } Chunk;
 static pthread_mutex_t g_q_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_q_space = PTHREAD_COND_INITIALIZER;
 static Chunk *g_q_head, *g_q_tail;
 static int g_q_frames, g_ready;
 static WGPUBuffer g_rb_buf;
@@ -1825,7 +1846,11 @@ void web_queue_chunk(uint8_t *buf, size_t len, int ends_frame) {
     if (ends_frame) g_q_frames++;
     pthread_mutex_unlock(&g_q_lock);
 }
-int web_queued_frames(void) { return __atomic_load_n(&g_q_frames, __ATOMIC_ACQUIRE); }
+void web_wait_frame_slot(int depth) {
+    pthread_mutex_lock(&g_q_lock);
+    while (g_q_frames >= depth) pthread_cond_wait(&g_q_space, &g_q_lock);
+    pthread_mutex_unlock(&g_q_lock);
+}
 int web_gpu_ready(void) { return __atomic_load_n(&g_ready, __ATOMIC_ACQUIRE); }
 
 static void on_rb_mapped(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2) {
@@ -1880,6 +1905,13 @@ EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present, double now) {
     while (!g_rb_pending) {
         pthread_mutex_lock(&g_q_lock);
         Chunk *ch = g_q_head;
+        /* Start simulating the next frame on the display tick, while this one is encoded.
+           A chunk resumed after a readback has already released its slot. */
+        if (ch && ch->ends_frame && allow_present && !ch->off) {
+            assert(g_q_frames > 0);
+            g_q_frames--;
+            pthread_cond_signal(&g_q_space);
+        }
         pthread_mutex_unlock(&g_q_lock);
         if (!ch || (ch->ends_frame && !allow_present)) break;
         if (ch->ends_frame) {
@@ -1889,7 +1921,6 @@ EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present, double now) {
         pthread_mutex_lock(&g_q_lock);
         g_q_head = ch->next;
         if (!g_q_head) g_q_tail = NULL;
-        if (ch->ends_frame) g_q_frames--;
         pthread_mutex_unlock(&g_q_lock);
         if (ch->ends_frame) { presented++; allow_present = 0; }
         free(ch->buf);

@@ -12,6 +12,21 @@ async function check(browser, source) {
     await cdp.send('Storage.overrideQuotaForOrigin', {origin, quotaSize: 340 * 1024 * 1024});
     await page.goto(origin + '/?mute&fps');
     await page.locator('#pick-zip').waitFor();
+    const limits = await page.evaluate(() => {
+      function replay(interval, cost, height = 2160, gap = 0) {
+        const sample = renderBudget();
+        for (let i = 0; i <= 30; i++) {
+          const limit = sample(i * interval + (i > 15 ? gap : 0), cost, height);
+          if (limit) return limit;
+        }
+        return null;
+      }
+      return [
+        replay(1000 / 60, 15), replay(25, 4), replay(25, 18, 2160, 500),
+        replay(25, 18), replay(25, 18, 1200), replay(25, 18, 1080), replay(133, 120),
+      ];
+    });
+    assert.deepEqual(limits, [null, null, null, 1728, 1080, null, 1728]);
     const input = statSync(source).isDirectory() ? '#folder' : '#archive';
     await page.locator(input).setInputFiles(source);
     await page.locator('#play, #pick-base, #pick').filter({visible: true}).first().waitFor({timeout: 60000});

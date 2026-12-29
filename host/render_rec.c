@@ -57,7 +57,7 @@ static void *cmd_alloc(uint32_t type, size_t size) {
 #ifdef __EMSCRIPTEN__
 /* browser: completed command chunks go to the page's thread (web_gpu.c) */
 void web_queue_chunk(uint8_t *buf, size_t len, int ends_frame);
-int web_queued_frames(void);
+void web_wait_frame_slot(int depth);
 int web_gpu_ready(void);
 
 static void cmd_end(void) {}
@@ -637,7 +637,7 @@ static void rec_present_impl(Device *d) {
         depth = q ? atoi(q) : 2;
         if (depth < 1) depth = 1;
     }
-    while (web_queued_frames() >= depth) usleep(1000);
+    web_wait_frame_slot(depth);
 #endif
 }
 
