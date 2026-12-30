@@ -73,6 +73,40 @@ const os = require('node:os');
     fs.writeFileSync(path.join(cwd, 'Game/Game.exe'), exe);
     fs.renameSync(path.join(cwd, 'Game/Options/data.bin'), path.join(cwd, 'Game/Options/test.mas'));
     execFileSync('7zz', ['a', 'ios.7z', 'Game'], {cwd});
+    execFileSync('7zz', ['a', 'installed.zip', 'Game'], {cwd});
+    const desktop = await browser.newPage();
+    for (const source of ['installed.zip', 'ios.7z', 'Game']) {
+      await desktop.goto(new URL('/?choose', page.url()).href);
+      await desktop.waitForSelector('#pick-zip');
+      await desktop.locator(source === 'Game' ? '#folder' : '#archive').setInputFiles(path.join(cwd, source));
+      await desktop.waitForSelector('#play');
+      await desktop.evaluate(async name => {
+        await writeFile(await fileHandle(await gameDir(false), 'Save/test.txt', true), name);
+      }, source);
+      await desktop.reload();
+      await desktop.waitForSelector('#play');
+      assert(await desktop.isVisible('#go-online'));
+      assert.deepEqual(await desktop.evaluate(async () => {
+        const dir = await gameDir(false);
+        const read = async path => (await fileHandle(dir, path, false)).getFile();
+        return [!assets, (await read('Options/test.mas')).size, await (await read('Save/test.txt')).text()];
+      }), [true, 1048579, source]);
+    }
+    // A failed replacement or a low-quota stream must not displace the complete installation.
+    for (const error of ['DataError', 'QuotaExceededError']) {
+      const result = await desktop.evaluate(async error => {
+        const files = await installedFiles(await gameDir(false));
+        for (const f of files) f.size = (await f.get()).size;
+        files.push({dest:'Options/test.mas', size:1048579, get() { throw new DOMException('test', error); }});
+        try { await copyIn(files, true, 'zip'); return !!assets; }
+        catch (err) { return err.name; }
+      }, error);
+      assert.equal(result, error === 'DataError' ? error : true);
+      await desktop.reload();
+      await desktop.waitForSelector('#play');
+      assert.equal(await desktop.evaluate(async () =>
+        (await (await fileHandle(await gameDir(false), 'Save/test.txt', false)).getFile()).text()), 'Game');
+    }
     const phone = await browser.newPage(devices['iPhone 15 Pro']);
     await phone.goto(new URL('/?choose', page.url()).href);
     await phone.waitForSelector('#pick-zip');
@@ -90,7 +124,7 @@ const os = require('node:os');
       const file = await (await fileHandle(await gameDir(false), 'Options/test.mas', false)).getFile();
       return [file.size, !assets, localStorage.getItem('rc-graphics'), sessionStorage.getItem(IOS_LAUNCH)];
     }), [1048579, true, 'medium', null]);
-    console.log('Archive formats, invalid inputs, local graphics patches and iPhone 7z recovery passed');
+    console.log('Archive formats, cache restoration, failed replacement, quota fallback, patches and iPhone recovery passed');
   } finally {
     fs.rmSync(cwd, {recursive:true, force:true});
     await browser.close();

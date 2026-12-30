@@ -72,9 +72,9 @@ The native script regenerates `out_all/`. Run `./tools/translate_f1c.sh` again b
 
 ## Archive imports
 
-Open one unencrypted ZIP or 7z containing a complete installation. ZIP reads large assets on demand. For 7z the browser unpacks the archive locally in a worker before starting the game. On devices with limited memory, use ZIP or select the extracted folder. Archive sessions have temporary saves.
+Open one unencrypted ZIP or 7z containing a complete installation. The launcher unpacks the files locally and stores the game in this browser. Return to the same site and browser profile to see **Play Solo** and **LAN multiplayer** with your saves. Opening another game replaces the installed copy and its saves. If storage is too low, the launcher can stream large files for a temporary session. Private windows and browser storage eviction can remove cached data.
 
-On iPhone and iPad, use a regular browser tab with enough free storage for the unpacked game. The launcher copies 7z files into temporary browser storage before **Play Solo** to release the archive from memory. If the tab reloads before the first frame, the launcher can reuse that copy and selects **Low** for the retry. Your saved graphics preference stays unchanged.
+On iPhone and iPad, use a regular browser tab with enough free storage for the unpacked game. The launcher copies 7z files into browser storage before **Play Solo** to release the archive from memory. If the tab reloads before the first frame, the launcher can reuse that copy and selects **Low** for the retry. Your saved graphics preference stays unchanged.
 
 ## Mobile controls
 
@@ -92,7 +92,7 @@ Slide horizontally from the point where you touch the stick. Lower **Sensitivity
 
 ## Picture quality
 
-After opening the game files, choose **Graphics** before starting solo or LAN play. The browser remembers your choice. **Full** is the default. **Medium** caps the picture at 720 pixels high. **Low** caps it at 480, reduces filtering and skips the final smoothing pass. Both reduce game detail and start with the extra effects off. For individual controls choose **In-game**, then open **Options → Display**. This also starts with the extra effects off. Archive sessions reset in-game settings when reopened.
+After opening the game files, choose **Graphics** before starting solo or LAN play. The browser remembers your choice. **Full** is the default. **Medium** caps the picture at 720 pixels high. **Low** caps it at 480, reduces filtering and skips the final smoothing pass. Both reduce game detail and start with the extra effects off. For individual controls choose **In-game**, then open **Options → Display**. This also starts with the extra effects off. Temporary sessions reset in-game settings when reopened.
 
 On localhost and Cloudflare Pages, move the pointer over the game to reveal **Remastered**. The renderer adds distance haze, local contrast, a filmic tone curve, vehicle paint reflections and soft vehicle shadows. It applies motion blur and ambient occlusion to the scenery before drawing the HUD. The screen-space sun effect is disabled.
 
@@ -221,7 +221,7 @@ npm run deploy --prefix cloud/relay
 
 ### Graphics patches on Pages
 
-On localhost and Pages, ZIP, 7z and folder imports use the same [graphics patches](../web/grid.mjs). The game applies them in memory when it reads matching team archives, dry tyre maps, track archives and scenes. A local SHA-256 check skips unknown versions, including edited team archives. A failed download falls back to the imported archive. Patches retain the imported texture resolution. The **Remastered** toggle changes rendering effects independently. Tree patches apply on track load. Each matching scene disables camera-facing rotation for its rebuilt trees.
+On localhost and Pages, ZIP, 7z and folder imports use the same [graphics patches](../web/grid.mjs). The game applies them in memory when it reads matching team archives, dry tyre maps, track archives and scenes. A local SHA-256 check skips unknown versions, including edited team archives. A failed download falls back to the imported archive. The 2002 McLaren patch uses 2048-pixel body textures and higher-resolution driver gear. The [Coulthard car](https://commons.wikimedia.org/wiki/File:McLaren_MP4-17_of_David_Coulthard,_2002.jpg) and [MP4-17 nose](https://commons.wikimedia.org/wiki/File:McLaren_MP4-17_2002.jpg) informed the silver shading and orange lip. The builder uses the existing Real-ESRGAN installation if available and falls back to Lanczos resizing. The **Remastered** toggle changes rendering effects independently. Tree patches apply on track load. Each matching scene disables camera-facing rotation for its rebuilt trees.
 
 The local server uses the patches staged in `cloud/site/public/grid` by default. To use a generated set directly, run `GRID_PATCHES=work/grid-patches python3 web/serve.py --port 8014 --game ''`. Open [the file picker](http://localhost:8014/?choose) to test a fresh import. Without a patch index, the game uses the original assets.
 

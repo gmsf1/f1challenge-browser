@@ -13,7 +13,7 @@ const sizes = [[393,852],[852,309],[360,806],[280,653],[320,568],[568,260],[667,
         await document.fonts.ready;
         for (const id of ['pick-zip','pick','help','room-list','room-visibility']) $(id).classList.remove('hidden');
         $('status').textContent = 'Choose a ZIP, 7z or installed game folder.';
-        $('play-hint').textContent = 'Temporary session. Reopening your files resets these saves.';
+        $('play-hint').textContent = 'Low storage. Temporary session only. Reopen files next time.';
         $('public-rooms').textContent = 'No public rooms yet. Start one below.';
       });
       for (const [width,height] of sizes) {

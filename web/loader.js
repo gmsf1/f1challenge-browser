@@ -48,23 +48,35 @@ const mb = (n) => (n / 1e6).toFixed(0);
 
 // ------------------------------------------------------------------ game files in OPFS
 
-async function gameDir(create) {
+async function gameDir(create, path = gamePath) {
   const root = await navigator.storage.getDirectory();
-  return root.getDirectoryHandle(gamePath, { create });
+  return root.getDirectoryHandle(path, { create });
 }
 
-async function readMarker() {
-  if (sessionVersion) return { version: sessionVersion };
+async function readMarker(path = gamePath) {
+  if (sessionVersion && path === gamePath) return { version: sessionVersion };
   try {
-    const f = await (await (await gameDir(false)).getFileHandle(MARKER)).getFile();
-    return JSON.parse(await f.text());
-  } catch { return null; }
+    const f = await (await (await gameDir(false, path)).getFileHandle(MARKER)).getFile();
+    const marker = JSON.parse(await f.text());
+    return marker?.version ? marker : null;
+  } catch (err) {
+    if (err.name === 'NotFoundError' || err instanceof SyntaxError) return null;
+    throw err;
+  }
 }
 
-async function writeMarker(version) {
+// Older iOS 7z installs also have a complete game in rcstream. A streamed
+// session only has file references and never gets a completion marker.
+async function cachedGame() {
+  const [game, stream] = await Promise.all([readMarker('rcgame'), readMarker('rcstream')]);
+  gamePath = stream && (!game || stream.at > game.at) ? 'rcstream' : 'rcgame';
+  return gamePath === 'rcstream' ? stream : game;
+}
+
+async function writeMarker(version, picked) {
   const fh = await (await gameDir(true)).getFileHandle(MARKER, { create: true });
   const w = await fh.createWritable();
-  await w.write(JSON.stringify({ version, at: new Date().toISOString() }));
+  await w.write(JSON.stringify({ version, picked, at: new Date().toISOString() }));
   await w.close();
 }
 
@@ -361,7 +373,7 @@ function streamAssets(list) {
 }
 
 async function copyIn(all, picked = false, archive = '') {
-  const list = all.filter((e) => e.dest && !SKIP.test(e.dest));
+  const list = all.filter((e) => e.dest && e.dest !== MARKER && !SKIP.test(e.dest));
   if (!list.some(f => /^config\.ini$/i.test(f.dest)) || !list.some(f => /^options\//i.test(f.dest))) {
     throw new Error('Choose the installed game folder containing Config.ini and Options. Install loose mod files into a game copy first.');
   }
@@ -370,32 +382,25 @@ async function copyIn(all, picked = false, archive = '') {
   const base = games.length ? null : await baseGame(all);
   const root = await navigator.storage.getDirectory();
   const total = list.reduce((s, e) => s + e.size, 0);
+  // Write to the other slot. A failed replacement must leave the last playable copy intact.
+  assets?.close();
+  assets = null;
+  sessionVersion = null;
+  const previous = (await cachedGame()) ? gamePath : null;
+  gamePath = previous === 'rcgame' ? 'rcstream' : 'rcgame';
+  await removeImport(gamePath);
   const {quota, usage} = await navigator.storage.estimate();
-  const persistent = !archive && await navigator.storage.persist?.();
-  // A solid 7z keeps the entire unpacked blob alive through the streaming callbacks.
-  // On iOS finish copying to temporary storage before starting WebAssembly.
+  if (picked) navigator.storage.persist?.().catch(() => {});
+  // Keeping the expanded solid archive alive during engine startup can reload the tab on iOS.
   const stage7z = IOS && archive === '7z';
-  // Private windows can report more space than they actually allow.
-  let stream = !!archive || (picked && (total > quota - usage || (!persistent && total > 2**31)));
-  // A failed full import can leave an incomplete copy using up the private window's quota.
-  if (stream) {
-    try { await (await root.getDirectoryHandle('rcgame')).getFileHandle(MARKER); }
-    catch (e) {
-      if (e.name !== 'NotFoundError') throw e;
-      await removeImport('rcgame');
-    }
-  }
+  let stream = picked && !stage7z && total > quota - usage;
   async function removeImport(path) {
     try { await root.removeEntry(path, { recursive: true }); }
     catch (e) { if (e.name !== 'NotFoundError') throw e; }
   }
   for (;;) {
-    assets?.close();
-    sessionVersion = null;
-    gamePath = stream ? 'rcstream' : 'rcgame';
-    await removeImport(gamePath);
     const dir = await gameDir(true);
-    assets = stream && !stage7z ? streamAssets(list) : null;
+    assets = stream ? streamAssets(list) : null;
     $('progress').classList.remove('hidden');
     let done = 0;
     try {
@@ -409,17 +414,19 @@ async function copyIn(all, picked = false, archive = '') {
       }
       if (base) await writeFile(await dir.getFileHandle('rc-base.exe', { create: true }), base);
       const version = await sigOf(list);
-      if (!stream || stage7z) await writeMarker(version);
       if (stream) sessionVersion = version;
+      else {
+        await writeMarker(version, picked);
+        if (previous) await removeImport(previous).catch(err => console.warn('Previous install still in use', err));
+      }
       $('progress').classList.add('hidden');
       return;
     } catch (err) {
-      if (stage7z) {
-        await removeImport(gamePath);
-        if (err.name === 'QuotaExceededError') throw new Error(`7z needs about ${mb(total)} MB of free browser storage. Free space or open a ZIP instead.`);
-      }
-      if (!picked || stream || !['QuotaExceededError', 'NotReadableError'].includes(err.name)) throw err;
+      assets?.close();
+      assets = null;
       await removeImport(gamePath);
+      if (stage7z && err.name === 'QuotaExceededError') throw new Error(`7z needs about ${mb(total)} MB of free browser storage. Free space or open a ZIP instead.`);
+      if (stage7z || !picked || stream || !['QuotaExceededError', 'NotReadableError'].includes(err.name)) throw err;
       stream = true;
     }
   }
@@ -825,9 +832,9 @@ async function lanConnect(base, room, listed) {
 async function run(session, params0 = new URLSearchParams(location.search)) {
   const exe = $('game-exe').value;
   const graphics = $('graphics').value;
-  const staged = sessionVersion && !assets;
+  const staged = IOS && !assets && await readMarker();
   if (staged) {
-    try { sessionStorage.setItem(IOS_LAUNCH, sessionVersion); } catch {}
+    try { sessionStorage.setItem(IOS_LAUNCH, staged.version); } catch {}
   }
   show('loading');
   $('pick').classList.add('hidden');
@@ -1033,7 +1040,7 @@ async function boot() {
     const match = games.find(name => name.toLowerCase() === preferred.toLowerCase());
     if (match) select.value = match;
     $('game-choice').classList.toggle('hidden', games.length === 1);
-    $('play-hint').textContent = sessionVersion ? 'Temporary session. Reopening your files resets these saves.' : 'Pick how you want to play.';
+    $('play-hint').textContent = sessionVersion ? 'Low storage. Temporary session only. Reopen files next time.' : 'Game saved in this browser.';
     show('home');
     if (params.get('join')) goOnline();   // an invite link goes straight to joining
     if (params.has('autoplay') && (match || (!requested && games.length === 1))) $('play').click();
@@ -1161,7 +1168,9 @@ async function boot() {
       location.replace(location.pathname + '?choose');
     } catch { fail(new Error('Could not clear all game files. Close other game tabs and retry.')); }
   };
-  $('reset').onclick = (e) => { e.preventDefault(); show('loading'); showPicker('Choose a ZIP, 7z or installed game folder.'); };
+  const pickMessage = 'Choose a ZIP, 7z or installed game folder.';
+  const replaceMessage = 'Installing another game replaces this browser’s game and saves.';
+  $('reset').onclick = (e) => { e.preventDefault(); show('loading'); showPicker(replaceMessage); };
   // WebKit can reload the tab without delivering an error during startup.
   let interrupted;
   if (IOS) {
@@ -1170,38 +1179,33 @@ async function boot() {
       sessionStorage.removeItem(IOS_LAUNCH);
     } catch {}
   }
+  const have = await cachedGame();
   if (params.has('choose')) {
     const url = new URL(location.href);
     url.searchParams.delete('choose');
     history.replaceState(null, '', url);
-    showPicker('Choose a ZIP, 7z or installed game folder.');
+    showPicker(have ? replaceMessage : pickMessage);
     return;
   }
-  if (interrupted) {
-    gamePath = 'rcstream';
-    if ((await readMarker())?.version === interrupted) {
-      sessionVersion = interrupted;
-      params.delete('autoplay');
-      graphics.value = 'low';
-      try {
-        await ready();
-        $('play-hint').textContent = 'Startup was interrupted. Your 7z is ready to retry on Low.';
-      } catch (err) { showPicker(err.message); }
-      return;
-    }
-    gamePath = 'rcgame';
+  if (interrupted && have?.version === interrupted) {
+    params.delete('autoplay');
+    graphics.value = 'low';
+    try {
+      await ready();
+      $('play-hint').textContent = 'Startup was interrupted. Your game is ready to retry on Low.';
+    } catch (err) { showPicker(err.message); }
+    return;
   }
-  // Load the dev server's game folder automatically and again whenever its files change.
-  const served = LOCAL_DEV ? await fetchGameManifest() : null;
+  // A manually selected game takes precedence over the local development preview.
+  const served = LOCAL_DEV && !(have?.picked ?? (gamePath === 'rcstream')) ? await fetchGameManifest() : null;
   if (served) {
-    const have = await readMarker();
     const want = await sigOf(served.filter((e) => e.dest && !SKIP.test(e.dest)));
     if (!have || have.version !== want) {
       $('pick').classList.add('hidden');
       try { await copyIn(served); } catch (err) { showPicker(err.message); return; }
     }
-  } else if (!(await readMarker())) {
-    showPicker('Choose a ZIP, 7z or installed game folder.');
+  } else if (!have) {
+    showPicker(pickMessage);
     return;
   }
   try { await ready(); }
