@@ -317,6 +317,26 @@ def bitmap(image):
     return out.getvalue()
 
 
+def mp417_suit(raw):
+    image = Image.open(io.BytesIO(raw))
+    if image.size != (256, 256):
+        raise ValueError("Expected the stock MP4-17 driver map")
+    # Both legs occupy just rows 150–172. Increase vertical detail without widening the atlas.
+    image = image.convert("RGB").resize((256, 1024), Image.Resampling.BICUBIC)
+    y, x = np.mgrid[150 * 4 : 177 * 4, 16:240]
+    t = (y + 0.5) / 4 - 150
+    leg = abs(x + 0.5 - 129) - 50
+    # The gap above the wheel shows rows 166–169. Keep the knee folds visible in shadow.
+    light = 19 + 100 * np.exp(-((leg / 30) ** 2)) * np.clip((24 - t) / 10, 0.25, 1)
+    for row, slope in ((5, 0.06), (11, -0.04), (15, 0.035), (17.5, -0.025), (19, 0.045)):
+        crease = (t - row - slope * leg - 0.0006 * leg**2) / 0.45
+        light *= 1 - 0.42 * np.exp(-(crease**2)) + 0.17 * np.exp(-((crease - 1.2) ** 2))
+    light += 18 * np.exp(-((leg + 20) ** 2) / 2)
+    cloth = light[:, :, None] * [0.94, 0.97, 1]
+    image.paste(Image.fromarray(cloth.astype(np.uint8)), (16, 150 * 4))
+    return bitmap(image)
+
+
 def foliage(name, shade=None):
     image = Image.open(Path(__file__).parent / "assets" / name)
     if shade:
@@ -516,6 +536,8 @@ def upgrade_team(source, dest):
         )
         if team == "McLaren":
             edits[model + "VA.MTS"] = edits[model + "CPIT.MTS"] = mclaren_nose
+            if chassis == "2002_MP4-17":
+                edits[name + "DRIVER.BMP"] = mp417_suit
     if sum(key.endswith("SWA.MTS") for key in edits) != 2:
         raise ValueError(f"Expected separate wheel meshes for both drivers in {source}")
     if team == "Toyota":

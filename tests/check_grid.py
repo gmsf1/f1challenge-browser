@@ -83,7 +83,7 @@ def check_trees(source, preview):
 def check(source, preview):
     check_trees(source, preview)
     cars = Counter()
-    maps = noses = 0
+    maps = noses = suits = 0
     for team in source.glob("SeasonData/Vehicles/*/*/TEAM.MAS"):
         dest = preview / team.relative_to(source)
         year = int(team.parent.name[:4])
@@ -108,10 +108,21 @@ def check(source, preview):
             if raw == old[key]:
                 continue
             if key.endswith(".BMP"):
-                assert raw[:2] == b"BM" and raw[18:26] == old[key][18:26], key
+                assert raw[:2] == b"BM"
                 width, height = struct.unpack_from("<ii", raw, 18)
                 assert len(raw) == 54 + width * height * 3, key
-                maps += 1
+                if key.endswith("DRIVER.BMP"):
+                    assert team.parent.name == "2002_MP4-17"
+                    assert key in {"COULTHARDDRIVER.BMP", "RAIKKONENDRIVER.BMP"}
+                    assert (width, height) == (256, 1024)
+                    # BMP rows run bottom up. Bright highlights stretch into stripes behind the wheel.
+                    for y in range(150 * 4, 172 * 4):
+                        row = 54 + (height - 1 - y) * width * 3
+                        assert 30 < max(raw[row + 19 * 3 : row + 238 * 3]) < 160
+                    suits += 1
+                else:
+                    assert raw[18:26] == old[key][18:26], key
+                    maps += 1
             elif team.parts[-3] == "McLaren" and key.endswith(("VA.MTS", "CPIT.MTS")):
                 check_nose(old[key], raw)
                 noses += 1
@@ -121,8 +132,8 @@ def check(source, preview):
                 offset = old[key].index(b"CUBE_MTS", 1)
                 assert raw[offset:] == old[key][offset:], key
     assert cars == {year: 22 for year in range(1999, 2003)}, cars
-    assert (maps, noses) == (130, 16), (maps, noses)
-    print(f"Checked {sum(cars.values())} cars, {maps} maps and {noses} McLaren meshes across four seasons.")
+    assert (maps, noses, suits) == (130, 16, 2), (maps, noses, suits)
+    print(f"Checked {sum(cars.values())} cars, {maps} maps, {suits} suits and {noses} McLaren meshes.")
 
 
 if __name__ == "__main__":
