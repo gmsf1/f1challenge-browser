@@ -16,12 +16,14 @@ import argparse
 import http.server
 import json
 import os
+import re
 import urllib.parse
 import webbrowser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(os.path.dirname(HERE), "build_web", "www")
 ROOT = os.path.dirname(HERE)
+GRID = os.environ.get("GRID_PATCHES") or os.path.join(ROOT, "cloud/site/public/grid")
 GAME = None   # set by --game: a local copy of the game, served at /game/ (this machine only)
 
 
@@ -37,22 +39,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_GET(self):
-        if GAME and urllib.parse.urlparse(self.path).path == "/game/manifest.json":
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/grid/index.json" and not os.path.isfile(os.path.join(GRID, "index.json")):
+            body = b"{}"
+        elif GAME and path == "/game/manifest.json":
             files = [{"path": os.path.relpath(os.path.join(d, f), GAME), "size": os.path.getsize(os.path.join(d, f))}
                      for d, _, fs in os.walk(GAME) for f in fs]
             body = json.dumps(files).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        super().do_GET()
+        else:
+            return super().do_GET()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def translate_path(self, path):
         p = urllib.parse.unquote(urllib.parse.urlparse(path).path)
+        if re.fullmatch(r"/grid/(index\.json|[0-9a-f]{64}\.bin)", p):
+            return os.path.join(GRID, os.path.basename(p))
         if p == "/zip.min.js":
             return os.path.join(ROOT, "cloud/site/node_modules/@zip.js/zip.js/dist/zip.min.js")
+        if p in ("/7zz.es6.js", "/7zz.wasm"):
+            return os.path.join(ROOT, "cloud/site/node_modules/7z-wasm", p[1:])
         if GAME and p.startswith("/game/"):
             return os.path.join(GAME, p[len("/game/"):])
         if p.startswith("/build/"):

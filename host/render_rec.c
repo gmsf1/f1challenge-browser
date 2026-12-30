@@ -57,7 +57,7 @@ static void *cmd_alloc(uint32_t type, size_t size) {
 #ifdef __EMSCRIPTEN__
 /* browser: completed command chunks go to the page's thread (web_gpu.c) */
 void web_queue_chunk(uint8_t *buf, size_t len, int ends_frame);
-int web_queued_frames(void);
+void web_wait_frame_slot(int depth);
 int web_gpu_ready(void);
 
 static void cmd_end(void) {}
@@ -602,12 +602,16 @@ static void rec_present_impl(Device *d) {
         if (g_last_target.color_id) send_target(&g_scene_target);
         shadow_before_2d();
     }
-#ifdef PROFILE_MAX_DETAIL
+#ifdef PROFILE_DETAIL_LEVELS
     {
-        static const struct { uint32_t addr, val; } md[] = PROFILE_MAX_DETAIL;
-        static int enabled = -1;
-        if (enabled < 0) { const char *e = getenv("RC_MAXDETAIL"); enabled = !e || strcmp(e, "0"); }
-        if (enabled) for (size_t i = 0; i < sizeof md / sizeof md[0]; i++) *(uint32_t *)HP(md[i].addr) = md[i].val;
+        static const struct { uint32_t addr, values[3]; } settings[] = PROFILE_DETAIL_LEVELS;
+        static int level = -1;
+        if (level < 0) {
+            level = profile_detail();
+            LOG("[graphics] launcher level %d (0 uses in-game settings)\n", level);
+        }
+        if (level) for (size_t i = 0; i < sizeof settings / sizeof settings[0]; i++)
+            *(uint32_t *)HP(settings[i].addr) = settings[i].values[level - 1];
     }
 #endif
 #ifdef PROFILE_GAME_SHADOWS
@@ -637,7 +641,7 @@ static void rec_present_impl(Device *d) {
         depth = q ? atoi(q) : 2;
         if (depth < 1) depth = 1;
     }
-    while (web_queued_frames() >= depth) usleep(1000);
+    web_wait_frame_slot(depth);
 #endif
 }
 

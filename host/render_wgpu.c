@@ -11,6 +11,7 @@
 #include "render_cmd.h"
 #include "camera_motion.h"
 
+#include <assert.h>
 #include <math.h>
 #include <webgpu/webgpu.h>
 #include <unistd.h>
@@ -41,7 +42,7 @@ static const char *WGSL_COMMON =
 "  st3: vec4<u32>,\n"
 "  st3b: vec4<u32>,\n"
 "  tfactor: vec4<f32>,\n"
-"  misc: vec4<f32>,      // x: alpha ref (0..1)\n"
+"  misc: vec4<f32>,      // x: alpha ref, yz: optional camera scale\n"
 "  mat_diffuse: vec4<f32>,\n"
 "  ambient: vec4<f32>,\n"
 "  psc: array<vec4<f32>, 8>,   // pixel shader constants c0-c7\n"
@@ -74,6 +75,7 @@ static const char *WGSL_COMMON =
 "    if (u.flags.x == 2u) { p = v.pos; }   // vertex shader output: already in clip space\n"
 "    p.x = p.x + p.w / u.vp.z;\n"
 "    p.y = p.y - p.w / u.vp.w;\n"
+"    if (u.misc.y > 0.0) { p = vec4<f32>(p.xy * u.misc.yz, p.zw); }\n"
 "    o.pos = p;\n"
 "  }\n"
 "  o.diffuse = d3dcolor(v.diffuse);\n"
@@ -134,21 +136,19 @@ static const char *WGSL_FF =
 "}\n"
 "@fragment fn fs(i: VO) -> @location(0) vec4<f32> {\n"
 "  var cur = i.diffuse;\n"
-"  let uv0 = uvsel(i, u.st0b.z);\n"
-"  let uv1 = uvsel(i, u.st1b.z);\n"
-"  let uv2 = uvsel(i, u.st2b.z);\n"
-"  let uv3 = uvsel(i, u.st3b.z);\n"
-"  let tx0 = textureSample(tex0, smp0, uv0);\n"
-"  let tx1 = textureSample(tex1, smp1, uv1);\n"
-"  let tx2 = textureSample(tex2, smp2, uv2);\n"
-"  let tx3 = textureSample(tex3, smp3, uv3);\n"
 "  if (u.st0.x != 1u) {\n"
+"    let tx0 = textureSample(tex0, smp0, uvsel(i, u.st0b.z));\n"
 "    cur = stage(u.st0, u.st0b, cur, tx0, i.diffuse, i.specular);\n"
 "    if (u.st1.x != 1u) {\n"
+"      let tx1 = textureSample(tex1, smp1, uvsel(i, u.st1b.z));\n"
 "      cur = stage(u.st1, u.st1b, cur, tx1, i.diffuse, i.specular);\n"
 "      if (u.st2.x != 1u) {\n"
+"        let tx2 = textureSample(tex2, smp2, uvsel(i, u.st2b.z));\n"
 "        cur = stage(u.st2, u.st2b, cur, tx2, i.diffuse, i.specular);\n"
-"        if (u.st3.x != 1u) { cur = stage(u.st3, u.st3b, cur, tx3, i.diffuse, i.specular); }\n"
+"        if (u.st3.x != 1u) {\n"
+"          let tx3 = textureSample(tex3, smp3, uvsel(i, u.st3b.z));\n"
+"          cur = stage(u.st3, u.st3b, cur, tx3, i.diffuse, i.specular);\n"
+"        }\n"
 "      }\n"
 "    }\n"
 "  }\n"
@@ -172,7 +172,9 @@ static WGPUDevice g_dev;
 static WGPUQueue g_queue;
 static WGPUSurface g_surface;
 static WGPUTextureFormat g_surf_fmt;
-static int g_surf_w, g_surf_h;   /* back buffer: the largest 4:3 area that fits the window */
+static int g_surf_w, g_surf_h;
+static int g_ui_w, g_ui_h;       /* original 4:3 HUD and menu coordinates */
+static int g_fill, g_window_fill;
 static int g_win_w, g_win_h;     /* window (swap chain) size; the back buffer is centred in it */
 static WGPUTexture g_depth;
 static WGPUTextureView g_depth_view;
@@ -183,7 +185,7 @@ static WGPUBindGroupLayout g_bgl_u, g_bgl_t;
 static WGPUPipelineLayout g_pl;
 static WGPUBuffer g_vbuf, g_ubuf;
 static uint32_t g_vpos, g_upos;
-#define VBUF_SIZE (32u << 20)
+#define VBUF_SIZE ((32u << 20) / sizeof(CVert) * sizeof(CVert))
 #define UBUF_SIZE (8u << 20)
 #define USTRIDE 512u
 #ifdef __EMSCRIPTEN__
@@ -197,6 +199,8 @@ static WGPUSampler g_samplers[1024];   /* indexed by sampler key: never evicted 
 static WGPUCommandEncoder g_enc;
 static WGPURenderPassEncoder g_pass;
 static uint32_t g_vehicle_ref;
+static WGPURenderPipeline g_bound_pipeline;
+static float g_viewport[6];
 static uint32_t g_batch = 1;
 static int g_frame_open;
 
@@ -490,19 +494,44 @@ static const char WGSL_RTS[] =
 "  }\n"
 "  return mix(color,rgb/total,smoothstep(1.0,3.0,speed));\n"
 "}\n"
-/* The D3D8 scene has no roughness buffer. Use a conservative clear coat on nearby bright or saturated surfaces. */
-"fn coat(c: vec3<f32>, P: vec3<f32>, N: vec3<f32>, dims: vec2<f32>) -> vec3<f32> {\n"
+"// Smooth small facets only within the same vehicle. A depth jump at the\n"
+"// silhouette would tilt the reflection toward the background.\n"
+"fn paintNormal(ip: vec2<i32>, dims: vec2<f32>, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {\n"
+"  let r = clamp(i32(dims.y * 0.006 / P.z), 1, 8);\n"
+"  let px = vec2<f32>(2.0,-2.0) / (dims*u.p.xy);\n"
+"  var axis = vec2<i32>(r,0);\n"
+"  var slope: array<vec3<f32>,2>;\n"
+"  for (var i = 0; i < 2; i++) {\n"
+"    let a = clamp(ip-axis,vec2<i32>(0),vec2<i32>(dims)-1);\n"
+"    let b = clamp(ip+axis,vec2<i32>(0),vec2<i32>(dims)-1);\n"
+"    let za = zview(textureLoad(dep,a,0));\n"
+"    let zb = zview(textureLoad(dep,b,0));\n"
+"    if (!onCar(a) || !onCar(b) || max(abs(za-P.z),abs(zb-P.z)) > 5.0*P.z*length(vec2<f32>(axis)*px)) { return N; }\n"
+"    let delta = vec2<f32>(b-ip)*zb - vec2<f32>(a-ip)*za;\n"
+"    slope[i] = vec3<f32>(P.xy/P.z*(zb-za) + px*delta,zb-za);\n"
+"    axis = axis.yx;\n"
+"  }\n"
+"  let soft = normalize(cross(slope[0],slope[1]) + vec3<f32>(0,0,-1e-9));\n"
+"  return mix(N,soft,smoothstep(0.9,0.99,dot(soft,N)));\n"
+"}\n"
+"// Approximate the dielectric top layer from colour and the vehicle stencil.\n"
+"// Leave rubber, deep cockpit shadows and track paint matte.\n"
+"fn coat(c: vec3<f32>, ip: vec2<i32>, P: vec3<f32>, normal: vec3<f32>, dims: vec2<f32>) -> vec3<f32> {\n"
 "  let high = max(c.r,max(c.g,c.b));\n"
 "  let chroma = high - min(c.r,min(c.g,c.b));\n"
-"  let gloss = max(smoothstep(0.28,0.65,chroma),smoothstep(0.68,0.95,high)) * (1.0-smoothstep(3.0,12.0,P.z));\n"
+"  let gloss = max(smoothstep(0.19,0.55,chroma),smoothstep(0.41,0.78,high)) * (1.0-smoothstep(3.0,12.0,P.z));\n"
 "  if (gloss < 0.01) { return c; }\n"
+"  let N = normalize(paintNormal(ip,dims,P,normal));\n"
 "  let V = normalize(P);\n"
 "  let R = reflect(V,N);\n"
-"  let fresnel = pow(1.0 - clamp(dot(-V,N),0.0,1.0), 4.0);\n"
-"  let sky = smoothstep(-0.1,0.18,dot(R,u.up.xyz));\n"
-"  var env = mix(vec3<f32>(0.19,0.20,0.21),vec3<f32>(0.63,0.77,0.9),sky);\n"
-"  for (var i = 1; i <= 10; i++) {\n"
-"    let s = P + R * (0.09 * f32(i*i));\n"
+"  let grazing = 1.0 - saturate(dot(-V,N));\n"
+"  // The base pass already includes the car material and environment map.\n"
+"  let fresnel = 0.009 + 0.105*grazing*grazing*grazing*grazing*grazing;\n"
+"  let elevation = dot(R,u.up.xyz);\n"
+"  let sky = mix(vec3<f32>(0.72,0.74,0.76),vec3<f32>(0.37,0.49,0.62),smoothstep(0.04,0.8,elevation));\n"
+"  var env = mix(vec3<f32>(0.18,0.19,0.21),sky,smoothstep(-0.18,0.24,elevation));\n"
+"  for (var i = 1; i <= 8; i++) {\n"
+"    let s = P + R * (0.12 * f32(i*i));\n"
 "    if (s.z < 0.05) { break; }\n"
 "    let uv = vec2<f32>(0.5) + s.xy * u.p.xy / s.z * vec2<f32>(0.5,-0.5);\n"
 "    let edge = min(uv, 1.0-uv);\n"
@@ -510,11 +539,14 @@ static const char WGSL_RTS[] =
 "    let q = vec2<i32>(uv*dims);\n"
 "    let dz = s.z - zview(textureLoad(dep,q,0));\n"
 "    if (dz > 0.025 && dz < 0.12 * f32(i)) {\n"
-"      env = mix(env,textureLoad(src,q,0).rgb,0.65*smoothstep(0.0,0.15,min(edge.x,edge.y)));\n"
+"      env = mix(env,textureLoad(src,q,0).rgb,0.35*smoothstep(0.0,0.15,min(edge.x,edge.y)));\n"
 "      break;\n"
 "    }\n"
 "  }\n"
-"  return mix(c,env,gloss*(0.09+0.32*fresnel));\n"
+"  let diffuse = 0.66 + 0.17*saturate(dot(N,u.up.xyz)) + 0.17*saturate(dot(N,u.l.xyz));\n"
+"  let highlight = pow(saturate(dot(R,u.l.xyz)),96.0);\n"
+"  let paint = mix(c*c*diffuse*diffuse,env*env,fresnel) + vec3<f32>(0.048,0.046,0.042)*highlight;\n"
+"  return mix(c,sqrt(max(paint,vec3<f32>(0.0))),gloss);\n"
 "}\n"
 "fn detail(ip: vec2<i32>, dims: vec2<f32>, c: vec3<f32>, z: f32) -> vec3<f32> {\n"
 "  var step = vec2<i32>(max(2,i32(dims.y/320.0)),0);\n"
@@ -529,12 +561,18 @@ static const char WGSL_RTS[] =
 "  }\n"
 "  return c + contrast * 0.05;\n"
 "}\n"
+"// The source already contains gamma-encoded LDR lighting. Shape luminance\n"
+"// rather than each channel separately so saturated liveries keep their hue.\n"
 "fn grade(c: vec3<f32>) -> vec3<f32> {\n"
-"  let y = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));\n"
-"  let sat = 0.87 - 0.22 * smoothstep(0.03, 0.32, c.g - max(c.r,c.b));\n"
-"  let base = clamp(mix(vec3<f32>(y), c, sat),vec3<f32>(0.0),vec3<f32>(1.0));\n"
-"  let curve = mix(base, base * base * (3.0 - 2.0 * base), 0.32);\n"
-"  return curve * vec3<f32>(1.0, 0.984, 0.955) + (1.0-y) * vec3<f32>(0.009, 0.018, 0.035);\n"
+"  let y = saturate(dot(c,vec3<f32>(0.2126,0.7152,0.0722)));\n"
+"  let green = smoothstep(0.008,0.095,c.g-max(c.r,c.b));\n"
+"  let blue = smoothstep(0.08,0.48,c.b-max(c.r,c.g));\n"
+"  let saturation = 0.84 - 0.23*blue - 0.12*green;\n"
+"  let mid = y*y*(3.0-2.0*y);\n"
+"  let film = mix(y,mid,0.34) * (1.0-0.065*smoothstep(0.65,1.0,y));\n"
+"  let tint = mix(vec3<f32>(-0.012,0.004,0.018),vec3<f32>(0.012,0.005,-0.008),y);\n"
+"  let color = vec3<f32>(film) + (c-y)*saturation + tint*(4.0*y*(1.0-y));\n"
+"  return saturate(color*(1.0-0.10*green) + vec3<f32>(0.011,0.014,0.018));\n"
 "}\n"
 "@fragment fn fs(in: VO) -> @location(0) vec4<f32> {\n"
 "  let ip = vec2<i32>(in.p.xy);\n"
@@ -570,13 +608,13 @@ static const char WGSL_RTS[] =
 "  if (u.q.w > 0.0) {\n"
 "    if (!car && u.fx.x > 0.0 && z > 0.65) { rgb = motion(ip,dims,P,rgb); }\n"
 "    rgb += detail(ip,dims,col.rgb,z) - col.rgb;\n"
-"    if (z < 12.0) { rgb = coat(rgb,P,N,dims); }\n"
+"    if (car && z < 12.0) { rgb = coat(rgb,ip,P,N,dims); }\n"
 "  }\n"
 "  rgb *= 1.0 - u.l.w * occ;\n"
 "  if (u.q.w > 0.0) {\n"
-"    if (u.up.w > 0.0 && abs(z-u.up.w) < 16.0) { rgb *= carLight(P,N); }\n"
+"    if (!car && u.up.w > 0.0 && abs(z-u.up.w) < 16.0) { rgb *= carLight(P,N); }\n"
 "    if (!car && u.fx.y > 0.0 && z < 35.0) { rgb *= mix(ambient(ip, dims, P, N), 1.0, smoothstep(18.0, 35.0, z)); }\n"
-"    let haze = 0.34 * (1.0 - exp(-max(z - 8.0, 0.0) * 0.009));\n"
+"    let haze = 0.29 * (1.0 - exp(-max(z - 22.0, 0.0) * 0.006));\n"
 "    rgb = mix(grade(rgb), vec3<f32>(0.71, 0.77, 0.81), haze);\n"
 "  }\n"
 "  return vec4<f32>(rgb, col.a);\n"
@@ -775,9 +813,11 @@ static void make_depth(void) {
 static void configure_surface(void) {
     g_win_w = g_window_w > 0 ? g_window_w : 1024;
     g_win_h = g_window_h > 0 ? g_window_h : 768;
-    /* the game is 4:3: render at the largest 4:3 size that fits, letterboxed (no stretching) */
-    if (g_win_w * 3 > g_win_h * 4) { g_surf_h = g_win_h; g_surf_w = g_win_h * 4 / 3; }
-    else { g_surf_w = g_win_w; g_surf_h = g_win_w * 3 / 4; }
+    g_fill = g_window_fill;
+    g_ui_w = g_win_w * 3 > g_win_h * 4 ? g_win_h * 4 / 3 : g_win_w;
+    g_ui_h = g_win_w * 3 > g_win_h * 4 ? g_win_h : g_win_w * 3 / 4;
+    g_surf_w = g_fill ? g_win_w : g_ui_w;
+    g_surf_h = g_fill ? g_win_h : g_ui_h;
     WGPUSurfaceConfiguration sc = WGPU_SURFACE_CONFIGURATION_INIT;
     sc.device = g_dev;
     sc.format = g_surf_fmt;
@@ -1151,6 +1191,7 @@ static WGPURenderPipeline pipeline_for(const PKey *k) {
 
 static WGPUTextureView g_tgt_color, g_tgt_depth;   /* attachments of the current pass target (NULL: back buffer) */
 static uint32_t g_tgt_w, g_tgt_h, g_tgt_lw = 640, g_tgt_lh = 480;   /* GPU size and Direct3D size */
+static uint32_t g_game_w = 640, g_game_h = 480;   /* logical back buffer, excluding offscreen targets */
 static GSurf *g_tgt_gs;                                 /* NULL when drawing to the back buffer */
 static WGPUTexture g_tgt_dtex;                          /* the texture behind the target's depth view (NULL: the device's own, g_depth) */
 
@@ -1222,7 +1263,7 @@ static void submit(void) {
 
 static void begin_frame(void) {
     if (g_frame_open) return;
-    if (g_window_w != g_win_w || g_window_h != g_win_h) {
+    if (g_window_w != g_win_w || g_window_h != g_win_h || g_window_fill != g_fill) {
         end_pass();
         configure_surface();
         g_tgt_color = g_tgt_depth = NULL;
@@ -1263,6 +1304,10 @@ static void begin_pass(uint32_t clear, uint32_t color, float z, uint32_t stencil
     rp.depthStencilAttachment = &da;
     g_pass = wgpuCommandEncoderBeginRenderPass(g_enc, &rp);
     g_vehicle_ref = 0;
+    g_bound_pipeline = NULL;
+    /* Vertex and index data share the batch buffer. Draw offsets select each mesh. */
+    wgpuRenderPassEncoderSetVertexBuffer(g_pass, 0, g_vbuf, 0, VBUF_SIZE);
+    wgpuRenderPassEncoderSetIndexBuffer(g_pass, g_vbuf, WGPUIndexFormat_Uint32, 0, VBUF_SIZE);
 }
 
 /* ------------------------------------------------------------------ render targets */
@@ -1288,29 +1333,37 @@ static WGPUTexture g_scratch_tex;   /* the texture behind the view scratch_depth
 static WGPUTextureView scratch_depth(uint32_t w, uint32_t h) {
     static struct { uint32_t w, h; WGPUTexture t; WGPUTextureView v; } cache[8];
     for (int i = 0; i < 8; i++) if (cache[i].t && cache[i].w == w && cache[i].h == h) { g_scratch_tex = cache[i].t; return cache[i].v; }
-    for (int i = 0; i < 8; i++)
-        if (!cache[i].t) {
-            WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
-            td.size = (WGPUExtent3D){ w, h, 1 };
-            td.format = WGPUTextureFormat_Depth24PlusStencil8;
-            td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-            cache[i].t = wgpuDeviceCreateTexture(g_dev, &td);
-            cache[i].v = wgpuTextureCreateView(cache[i].t, NULL);
-            cache[i].w = w; cache[i].h = h;
-            g_scratch_tex = cache[i].t;
-            return cache[i].v;
-        }
-    g_scratch_tex = cache[0].t;
-    return cache[0].v;
+    /* Repeated resizes can exhaust the cache. Never attach a differently sized view. */
+    static unsigned next;
+    unsigned i = next++ % 8;
+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.size = (WGPUExtent3D){ w, h, 1 };
+    td.format = WGPUTextureFormat_Depth24PlusStencil8;
+    td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+    g_scratch_tex = wgpuDeviceCreateTexture(g_dev, &td);
+    WGPUTextureView view = wgpuTextureCreateView(g_scratch_tex, NULL);
+    if (cache[i].t) {
+        rts_forget(cache[i].t);
+        release_view(cache[i].v);
+        retire_texture(cache[i].t);
+    }
+    cache[i].w = w; cache[i].h = h;
+    cache[i].t = g_scratch_tex;
+    cache[i].v = view;
+    return view;
 }
 
 static void exec_target(const CmdTarget *c) {
+    begin_frame();  /* Resize before choosing the matching depth surface. */
     WGPUTextureView color, depth;
     GSurf *gs = NULL;
     WGPUTexture dtex = NULL;
     uint32_t w, h;
     if (c->color_id) { gs = gsurf(c->color_id, c->color_w, c->color_h, 0); color = gs->view; w = gs->w; h = gs->h; }
-    else { color = g_bb_view; w = (uint32_t)g_surf_w; h = (uint32_t)g_surf_h; }
+    else {
+        color = g_bb_view; w = (uint32_t)g_surf_w; h = (uint32_t)g_surf_h;
+        g_game_w = c->lw; g_game_h = c->lh;
+    }
     if (!c->color_id && !c->depth_id) depth = g_depth_view;
     else if (c->depth_id) {
         GSurf *gd = gsurf(c->depth_id, c->depth_w, c->depth_h, 1);
@@ -1486,14 +1539,21 @@ static void exec_clear(const CmdClear *c) {
 
 static void exec_draw(const CmdDraw *c) {
     begin_frame();
+    /* Expand the main camera only. Mirrors, garage previews and 2D gauges keep their layout. */
+    int camera = !g_tgt_gs && c->u.flags[0] != 1 && !c->vp[0] && !c->vp[1] &&
+                 c->vp[2] == g_tgt_lw && c->vp[3] == g_tgt_lh;
 #ifdef __EMSCRIPTEN__
-    if (!g_tgt_gs && c->key.zen && c->u.flags[0] != 1) g_scene_draws++;
+    if (camera && c->key.zen) g_scene_draws++;
 #endif
     if (!g_pass) begin_pass(0, 0, 1.f, 0);
     uint32_t n = c->nverts, vertex_bytes = n * (uint32_t)sizeof(CVert);
     uint32_t bytes = vertex_bytes + 4 * c->nindices;
     if (bytes > VBUF_SIZE) { fprintf(stderr, "[wgpu] draw exceeds vertex buffer (%u bytes)\n", bytes); return; }
-    if (g_vpos + bytes > VBUF_SIZE || g_upos + USTRIDE > UBUF_SIZE) { submit(); begin_pass(0, 0, 1.f, 0); }
+    /* Align the next mesh to a whole vertex so baseVertex addresses it exactly. */
+    uint32_t stride = sizeof(CVert);
+    uint32_t padded = (bytes + stride - 1) / stride * stride;
+    if (g_vpos + padded > VBUF_SIZE || g_upos + USTRIDE > UBUF_SIZE) { submit(); begin_pass(0, 0, 1.f, 0); }
+    assert(g_vpos % stride == 0 && g_vpos + padded <= VBUF_SIZE);
 
     PsProgram *ps = c->key.ps ? ps_program(c->key.ps) : NULL;
     WGPUTextureView views[4];
@@ -1508,15 +1568,23 @@ static void exec_draw(const CmdDraw *c) {
             views[s] = gs && !gs->depth && gs->view != g_tgt_color ? gs->view : g_black.view;
         }
     }
+    Uniforms scaled;
+    const Uniforms *u = &c->u;
+    if (g_fill && camera) {
+        scaled = *u;
+        scaled.misc[1] = (float)g_ui_w / g_surf_w;
+        scaled.misc[2] = (float)g_ui_h / g_surf_h;
+        u = &scaled;
+    }
 #ifdef __EMSCRIPTEN__
     if (g_vertices) {
         memcpy(g_vertices + g_vpos, c + 1, bytes);
-        memcpy(g_uniforms + g_upos, &c->u, sizeof c->u);
+        memcpy(g_uniforms + g_upos, u, sizeof *u);
     } else
 #endif
     {
         wgpuQueueWriteBuffer(g_queue, g_vbuf, g_vpos, c + 1, bytes);
-        wgpuQueueWriteBuffer(g_queue, g_ubuf, g_upos, &c->u, sizeof c->u);
+        wgpuQueueWriteBuffer(g_queue, g_ubuf, g_upos, u, sizeof *u);
     }
 
     WGPUBindGroupEntry te[8];
@@ -1558,9 +1626,21 @@ static void exec_draw(const CmdDraw *c) {
         if (vx + vw > g_tgt_w) vw = g_tgt_w - vx;
         if (vy + vh > g_tgt_h) vh = g_tgt_h - vy;
     }
+    if (g_fill && !g_tgt_gs && !camera) {
+        float sx = (float)g_ui_w / g_surf_w, sy = (float)g_ui_h / g_surf_h;
+        vx = (g_surf_w - g_ui_w) / 2 + vx * sx; vw *= sx;
+        vy = (g_surf_h - g_ui_h) / 2 + vy * sy; vh *= sy;
+    }
     if (vw <= 0 || vh <= 0) return;
-    wgpuRenderPassEncoderSetViewport(g_pass, vx, vy, vw, vh, c->minz, c->maxz);
-    wgpuRenderPassEncoderSetPipeline(g_pass, p);
+    float viewport[] = { vx, vy, vw, vh, c->minz, c->maxz };
+    if (!g_bound_pipeline || memcmp(g_viewport, viewport, sizeof viewport)) {
+        wgpuRenderPassEncoderSetViewport(g_pass, vx, vy, vw, vh, c->minz, c->maxz);
+        memcpy(g_viewport, viewport, sizeof viewport);
+    }
+    if (p != g_bound_pipeline) {
+        wgpuRenderPassEncoderSetPipeline(g_pass, p);
+        g_bound_pipeline = p;
+    }
     if (g_vehicle_ref != c->vehicle) {
         wgpuRenderPassEncoderSetStencilReference(g_pass, c->vehicle);
         g_vehicle_ref = c->vehicle;
@@ -1568,13 +1648,12 @@ static void exec_draw(const CmdDraw *c) {
     uint32_t off = g_upos;
     wgpuRenderPassEncoderSetBindGroup(g_pass, 0, g_bg_u, 1, &off);
     wgpuRenderPassEncoderSetBindGroup(g_pass, 1, bg, 0, NULL);   /* owned by the cache */
-    wgpuRenderPassEncoderSetVertexBuffer(g_pass, 0, g_vbuf, g_vpos, vertex_bytes);
-    if (c->nindices) {
-        wgpuRenderPassEncoderSetIndexBuffer(g_pass, g_vbuf, WGPUIndexFormat_Uint32, g_vpos + vertex_bytes, 4 * c->nindices);
-        wgpuRenderPassEncoderDrawIndexed(g_pass, c->nindices, 1, 0, 0, 0);
-    } else wgpuRenderPassEncoderDraw(g_pass, n, 1, 0, 0);
+    uint32_t first = g_vpos / stride;
+    if (c->nindices)
+        wgpuRenderPassEncoderDrawIndexed(g_pass, c->nindices, 1, (g_vpos + vertex_bytes) / 4, first, 0);
+    else wgpuRenderPassEncoderDraw(g_pass, n, 1, first, 0);
     if (g_tgt_gs) g_tgt_gs->gpu_dirty = 1;
-    g_vpos += (bytes + 255) & ~255u;
+    g_vpos += padded;
     g_upos += USTRIDE;
 #ifndef __EMSCRIPTEN__
     if (c->capture_index >= 0) {
@@ -1616,12 +1695,16 @@ static void exec_shadow(const CmdShadow *c) {
     float lv[3] = { L[0] * V[0] + L[1] * V[4] + L[2] * V[8], L[0] * V[1] + L[1] * V[5] + L[2] * V[9], L[0] * V[2] + L[1] * V[6] + L[2] * V[10] };
     float len = sqrtf(lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2]);
     if (len < 1e-6f) return;
-    SceneUniforms u = { c->proj[0], c->proj[5], c->proj[10], c->proj[14],
+    float proj[16];
+    memcpy(proj, c->proj, sizeof proj);
+    proj[0] *= (float)g_ui_w / g_surf_w;
+    proj[5] *= (float)g_ui_h / g_surf_h;
+    SceneUniforms u = { proj[0], proj[5], proj[10], proj[14],
                     lv[0] / len, lv[1] / len, lv[2] / len, g_rts_strength,
                     g_rts_dist, g_rts_thick, c->shadows ? g_rts_steps : 0.f, (float)c->realism,
                     V[4], V[5], V[6], c->nindices ? c->focus : 0.f };
     if (c->realism && g_motion > 0) {
-        u[28] = g_motion * camera_motion(&g_camera, V, c->proj, host_seconds(), u+16);
+        u[28] = g_motion * camera_motion(&g_camera, V, proj, host_seconds(), u+16);
         g_have_camera = 1;
     }
     u[29] = g_ao;
@@ -1774,6 +1857,7 @@ void gpu_exec(const CmdHdr *h) {
 
 typedef struct Chunk { uint8_t *buf; size_t len, off; int ends_frame; struct Chunk *next; } Chunk;
 static pthread_mutex_t g_q_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_q_space = PTHREAD_COND_INITIALIZER;
 static Chunk *g_q_head, *g_q_tail;
 static int g_q_frames, g_ready;
 static WGPUBuffer g_rb_buf;
@@ -1791,7 +1875,11 @@ void web_queue_chunk(uint8_t *buf, size_t len, int ends_frame) {
     if (ends_frame) g_q_frames++;
     pthread_mutex_unlock(&g_q_lock);
 }
-int web_queued_frames(void) { return __atomic_load_n(&g_q_frames, __ATOMIC_ACQUIRE); }
+void web_wait_frame_slot(int depth) {
+    pthread_mutex_lock(&g_q_lock);
+    while (g_q_frames >= depth) pthread_cond_wait(&g_q_space, &g_q_lock);
+    pthread_mutex_unlock(&g_q_lock);
+}
 int web_gpu_ready(void) { return __atomic_load_n(&g_ready, __ATOMIC_ACQUIRE); }
 
 static void on_rb_mapped(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2) {
@@ -1846,6 +1934,13 @@ EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present, double now) {
     while (!g_rb_pending) {
         pthread_mutex_lock(&g_q_lock);
         Chunk *ch = g_q_head;
+        /* Start simulating the next frame on the display tick, while this one is encoded.
+           A chunk resumed after a readback has already released its slot. */
+        if (ch && ch->ends_frame && allow_present && !ch->off) {
+            assert(g_q_frames > 0);
+            g_q_frames--;
+            pthread_cond_signal(&g_q_space);
+        }
         pthread_mutex_unlock(&g_q_lock);
         if (!ch || (ch->ends_frame && !allow_present)) break;
         if (ch->ends_frame) {
@@ -1855,7 +1950,6 @@ EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present, double now) {
         pthread_mutex_lock(&g_q_lock);
         g_q_head = ch->next;
         if (!g_q_head) g_q_tail = NULL;
-        if (ch->ends_frame) g_q_frames--;
         pthread_mutex_unlock(&g_q_lock);
         if (ch->ends_frame) { presented++; allow_present = 0; }
         free(ch->buf);
@@ -1869,7 +1963,12 @@ EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present, double now) {
     return presented;
 }
 
-EMSCRIPTEN_KEEPALIVE void rc_set_canvas_size(int w, int h) { g_window_w = w; g_window_h = h; }
+EMSCRIPTEN_KEEPALIVE void rc_set_canvas_size(int w, int h, int fill) {
+    g_window_w = w; g_window_h = h; g_window_fill = fill;
+}
+EMSCRIPTEN_KEEPALIVE int rc_track_view(void) { return g_last_scene; }
+EMSCRIPTEN_KEEPALIVE uint32_t rc_game_width(void) { return g_game_w; }
+EMSCRIPTEN_KEEPALIVE uint32_t rc_game_height(void) { return g_game_h; }
 
 static void on_web_device(WGPURequestDeviceStatus st, WGPUDevice d, WGPUStringView msg, void *u1, void *u2) {
     (void)u1; (void)u2;

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 void web_queue_chunk(uint8_t *buf, size_t len, int ends_frame) { (void)len; (void)ends_frame; free(buf); }
-int web_queued_frames(void) { return 0; }
+void web_wait_frame_slot(int depth) { (void)depth; }
 int web_gpu_ready(void) { return 1; }
 int g_gpu_bc;
 size_t g_gpu_tex_bytes;

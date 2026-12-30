@@ -121,22 +121,23 @@ uint32_t heap_realloc(uint32_t a, uint32_t size, int zero) {
 
 #define VALLOC_LO GUEST_VALLOC_LO
 #define VALLOC_HI GUEST_VALLOC_HI
-static uint32_t g_valloc_top = VALLOC_LO;
+static uint32_t g_valloc_used;
 
 uint32_t guest_valloc(uint32_t size) {
+    if (!size || size > VALLOC_HI - VALLOC_LO) return 0;
     size = (size + 0xffff) & ~0xffffu;  /* Windows allocation granularity */
     pthread_mutex_lock(&g_heap_lock);
-    uint32_t a = g_valloc_top;
-    if (a + size > VALLOC_HI) { pthread_mutex_unlock(&g_heap_lock); return 0; }
-    g_valloc_top += size;
+    uint32_t a = VALLOC_LO + g_valloc_used;
+    if (size > VALLOC_HI - a) { pthread_mutex_unlock(&g_heap_lock); return 0; }
+    g_valloc_used += size;
     pthread_mutex_unlock(&g_heap_lock);
     return a;  /* never handed out before, so still zero */
 }
 
-void guest_mem_ranges(uint32_t r[4]) { r[0] = HEAP_LO; r[1] = g_heap_top; r[2] = VALLOC_LO; r[3] = g_valloc_top; }
+void guest_mem_ranges(uint32_t r[4]) { r[0] = HEAP_LO; r[1] = g_heap_top; r[2] = VALLOC_LO; r[3] = VALLOC_LO + g_valloc_used; }
 void guest_mem_stats(uint32_t *heap_used, uint32_t *valloc_used) {
     *heap_used = g_heap_top - HEAP_LO;
-    *valloc_used = g_valloc_top - VALLOC_LO;
+    *valloc_used = g_valloc_used;
 }
 
 uint32_t guest_strdup(const char *s) {

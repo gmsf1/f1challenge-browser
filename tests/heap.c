@@ -4,6 +4,10 @@
 uint8_t *g_mem;
 
 int main(void) {
+    assert(!guest_valloc(UINT32_MAX));
+    assert(guest_valloc(1) == GUEST_VALLOC_LO);
+    assert(guest_valloc(GUEST_VALLOC_HI - GUEST_VALLOC_LO - 65536) == GUEST_VALLOC_LO + 65536);
+    assert(!guest_valloc(1));
     g_mem = calloc(1, GUEST_HEAP_BASE + (2 << 20));
     assert(g_mem);
     uint32_t whole = heap_alloc(1 << 20, 0);

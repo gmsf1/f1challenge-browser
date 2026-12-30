@@ -21,7 +21,6 @@
 /* Guest address of the game's own shadow-detail setting (0 = off), held at 0 while the screen-space shadows are on. Undefined: not touched. */
 /* #define PROFILE_GAME_SHADOWS 0x00000000 */
 
-/* Guest settings held every frame unless RC_MAXDETAIL=0 (browser: ?rc_maxdetail=0). Undefined: none. */
-/* #define PROFILE_MAX_DETAIL { { 0x00000000, 0 } } */
+/* Optional PROFILE_DETAIL_LEVELS supplies three values per address. profile_detail() selects 1-3 or 0 for in-game control. */
 
 #endif

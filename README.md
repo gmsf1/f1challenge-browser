@@ -25,12 +25,12 @@ You’ll need your own copy of **F1 Challenge ’99–’02** and a WebGPU brows
 
 | What you have | What to choose |
 | --- | --- |
-| A complete game or mod ZIP | Select **Choose game ZIP** and open the archive directly. |
+| A complete game or mod in a ZIP or 7z file | Select **Open ZIP / 7z** and choose one unencrypted archive. |
 | An installed game with cars, tracks or seasons | Select **Choose game folder** and open the folder containing `Config.ini`, `Options` and the game executable. |
 | Just a car, track or other add-on | Install it into a copy of the game first, then select that folder. |
 
 > [!IMPORTANT]
-> **Keep your saves safe.** A full folder import replaces the previous browser installation and its saves. ZIPs and some large folders run as temporary sessions. Their saves reset when you reopen the files. Private windows also clear their storage when the private session ends.
+> **Keep your saves safe.** A full folder import replaces the previous browser installation and its saves. ZIP and 7z archives and some large folders run as temporary sessions. Their saves reset when you reopen the files. Private windows also clear their storage when the private session ends.
 
 ## On track
 
@@ -52,7 +52,7 @@ You’ll need your own copy of **F1 Challenge ’99–’02** and a WebGPU brows
 | Shift up / down | <kbd>A</kbd> <kbd>Z</kbd> | Clutch | <kbd>Q</kbd> |
 | Look left / right | <kbd>V</kbd> <kbd>N</kbd> | Look behind | <kbd>B</kbd> |
 | Request a pit stop | <kbd>S</kbd> | Cycle LCD | <kbd>Enter</kbd> |
-| Cycle cockpit views | <kbd>Insert</kbd> or camera button | Onboard views | <kbd>Home</kbd> |
+| Cycle cockpit views | <kbd>X</kbd>, <kbd>Insert</kbd> or camera button | Onboard views | <kbd>Home</kbd> |
 | Pause / resume | <kbd>P</kbd> | Instant replay | <kbd>R</kbd> |
 | Back / pause menu | <kbd>Esc</kbd> | Fullscreen | <kbd>Alt</kbd> + <kbd>Enter</kbd> |
 
@@ -63,8 +63,8 @@ You’ll need your own copy of **F1 Challenge ’99–’02** and a WebGPU brows
 The browser connects players through a WebSocket relay. Once connected, use the game’s own LAN lobby.
 
 1. Both players load the same game and mod version in separate browsers or on separate devices.
-2. Select **Play LAN Multiplayer**, enter the same room name and click **Start**. Keep the default relay on the hosted site.
-3. In **Multiplayer**, one player hosts. The other refreshes the LAN list and joins.
+2. Select **LAN multiplayer**. On the hosted site, pick a public room or enter a new name and select **Enter room**. To stay off the list, choose **Unlisted** and share the name. Anyone who knows the name can join an unlisted room.
+3. Use the arrows in the game to select **Multiplayer** and confirm with ✓. One player hosts on **LAN**. The others refresh the LAN list and join. The public directory shows connected rooms, including those still waiting for a host.
 
 Discovery and joining have been tested between Edge and Chrome. A full multiplayer race remains unverified. [Run your own relay →](docs/guide.md#virtual-lan)
 
@@ -82,7 +82,7 @@ Native Windows plug-ins and custom engine code may be unavailable. Some mod-spec
 <details>
 <summary><strong>Storage is full or the game asks for files again</strong></summary>
 
-Use the original ZIP to load large assets on demand. Keep the tab open and the archive available while playing. If storage is still tight, try a regular browser window and free some disk space. Clearing site data also removes browser saves.
+ZIP loads large assets on demand. A solid 7z archive has to unpack first. If memory is limited, use a ZIP or an extracted folder. Keep the tab open and the archive available while playing. If storage is still tight, try a regular browser window and free some disk space. Clearing site data also removes browser saves.
 
 </details>
 

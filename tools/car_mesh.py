@@ -107,15 +107,11 @@ def refine(raw):
     normals /= np.linalg.norm(normals, axis=1, keepdims=True)
     next_normal = nn
     # Keep original normals because multiple materials may reference the same one.
-    indices = []
     for i, row in enumerate(rows):
         original = records[row]
         children = bytearray()
         for a, b, c in [faces[i]] if bad[i] else sub[4 * i : 4 * i + 4]:
             rendered.append((a, b, c))
-            if indices:
-                indices.extend([indices[-1], a, a])
-            indices.extend([a, b, c])
             face = bytearray(original)
             struct.pack_into("<3H", face, 0, a, b, c)
             if not bad[i]:
@@ -126,9 +122,22 @@ def refine(raw):
     if len(v) >= 65536 or not np.isfinite(v).all():
         raise ValueError("Invalid subdivided geometry")
 
+    return raw[:start] + pack_part(m, header, body, v, rendered, records, normals)
+
+
+def pack_part(m, header, body, v, rendered, records, normals):
+    """Replace one material strip and relocate the untouched parts after the new face table."""
+    modern = header == 280
+    count, table, _, fo, nn, no, _, end = struct.unpack_from("<8I", m, header)
+    parts = [struct.unpack_from("<7I", m, table + i * 64) for i in range(count)]
+    indices = []
+    for a, b, c in rendered:
+        if indices:
+            indices.extend([indices[-1], a, a])
+        indices.extend([a, b, c])
     out = bytearray(m[:fo]) + b"".join(records)
-    n = nf + len(rendered) - len(faces)
-    struct.pack_into("<4I", out, header + 8, n, fo, next_normal, len(out))
+    n = (len(out) - fo) // 36
+    struct.pack_into("<4I", out, header + 8, n, fo, nn + len(normals), len(out))
     out += m[no:end] + np.pad(normals, ((0, 0), (0, 1))).astype("<f4").tobytes()
     struct.pack_into("<I", out, header + 28, len(out))
     for i, (_, _, size, pos, length, ip, extra) in enumerate(parts):
@@ -149,4 +158,38 @@ def refine(raw):
             out += m[pos : ip + 2 * length]
     size, pos = struct.unpack_from("<II", out, table + 64 * body + 16)
     assert triangles(out, size, pos) == rendered
-    return raw[:start] + out
+    return out
+
+
+def mclaren_nose(raw):
+    """Rejoin the mirrored nose seam and smooth the upper monocoque on MP4/14 through MP4-17."""
+    start = raw.index(b"CUBE_MTS", 1)
+    if not raw[start:].startswith(b"CUBE_MTS_4.01"):
+        raise ValueError("Expected the original McLaren body layout")
+    mesh = bytearray(raw)
+    count, table = struct.unpack_from("<2I", raw, start + 184)
+    part, rem = divmod(raw.index(b"WCCARBODY\0", 0, start) - 4, 176)
+    if rem or not 0 <= part < count:
+        raise ValueError("Unexpected McLaren material table")
+    flags, index, nv, offset, _, ip = struct.unpack_from("<6I", raw, start + table + part * 64)
+    if flags != 386 or index != part or ip != offset + 68 * nv:
+        raise ValueError("Unexpected McLaren body vertices")
+    v = np.ndarray((nv, 12), "<f4", mesh, start + offset)
+    x, y, z = v[:, :3].T
+    u, t = (v[:, 8:10] + [0, 1]).T * 2048
+    panel = (u > 1130) & (u < 1820) & (abs(t - 1010) < 110) & (y > 0.30)
+    seam = panel & (abs(x) < 0.0004)
+    if not seam.any():
+        raise ValueError("Missing McLaren nose seam")
+    # Each half of the remastered mesh was subdivided independently.
+    x[seam] = 0
+    # The cockpit lip normals spill across the long, nearly level nose faces.
+    # Retain the vertical return and blend into the original nose and sidewalls.
+    top = panel & (v[:, 4] > 0.40) & (y > 0.348) & (z < -0.19)
+    width = np.clip((0.218 - abs(x[top])) / 0.045, 0, 1)
+    weight = width * np.clip((z[top] + 1.14) / 0.43, 0, 1)
+    normal = v[top, 3:6]
+    crown = np.stack((0.85 * x[top], np.ones_like(width), 0.07 * z[top]), axis=1)
+    normal += weight[:, None] * (crown - normal)
+    v[top, 3:6] = normal / np.linalg.norm(normal, axis=1, keepdims=True)
+    return bytes(mesh)

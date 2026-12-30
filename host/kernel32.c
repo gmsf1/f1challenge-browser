@@ -706,6 +706,7 @@ GuestThread *guest_thread_new(void) {
     t->id = __atomic_fetch_add(&g_next_tid, 4, __ATOMIC_SEQ_CST);
     uint32_t stack = guest_valloc(THREAD_STACK_SIZE);
     t->tib = guest_valloc(0x1000);
+    if (!stack || !t->tib) { fprintf(stderr, "guest thread memory exhausted\n"); abort(); }
     W32(t->tib + 0x00, 0xFFFFFFFFu);
     W32(t->tib + 0x04, stack + THREAD_STACK_SIZE);
     W32(t->tib + 0x08, stack);
@@ -1042,6 +1043,7 @@ W(MapViewOfFile) {
     fstat(m->fd, &st);
     uint32_t off = ARG(3), len = ARG(4) ? ARG(4) : (uint32_t)st.st_size - off;
     uint32_t a = guest_valloc(len);
+    if (!a) RET(5, 0);
     /* copy-in (views are only read by the game); loop: a single read may come back short */
     uint32_t got = 0;
     while (got < len) {

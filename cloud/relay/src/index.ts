@@ -13,13 +13,13 @@ const STATUS_REPLY = "\\gamename\\";
 
 const startsWith = (b: Uint8Array, s: string, at = 10) => b.length >= at + s.length && [...s].every((c, i) => b[at + i] === c.charCodeAt(0));
 
-export class Room extends DurableObject {
+class Channel {
   peers = new Map<number, WebSocket>();
   // a game host's last \status\ answer, keyed "<host id>:<port>": a host in a background tab replies seconds late,
   // after the searching game has stopped listening, so the relay answers probes from here
   status = new Map<string, { reply: Uint8Array; t: number }>();
 
-  async fetch(req: Request): Promise<Response> {
+  connect(empty: () => void): Response {
     let pid = 0;
     for (let i = 1; i <= MAX_PLAYERS && !pid; i++) if (!this.peers.has(i)) pid = i;
     if (!pid) return new Response("room full", { status: 503 });
@@ -37,6 +37,7 @@ export class Room extends DurableObject {
     const leave = () => {
       if (this.peers.get(pid) !== server) return;
       this.peers.delete(pid);
+      if (!this.peers.size) empty();
       for (const k of this.status.keys()) if (k.startsWith(pid + ":")) this.status.delete(k);
     };
     server.addEventListener("close", leave);
@@ -73,9 +74,32 @@ export class Room extends DurableObject {
   }
 }
 
+// Unlisted rooms retain their original IDs. Listed rooms share a directory
+// object so its membership always follows the lifetime of the open sockets.
+const DIRECTORY = "public-room-directory".padEnd(49, "-"); // private IDs are at most 48 characters
+export class Room extends DurableObject {
+  channels = new Map<string, Channel>();
+
+  async fetch(req: Request): Promise<Response> {
+    if (req.headers.get("Upgrade") !== "websocket") {
+      const rooms = Array.from(this.channels, ([name, channel]) => ({ name, players: channel.peers.size, limit: MAX_PLAYERS }));
+      return Response.json(rooms, { headers: { "Cache-Control": "no-store" } });
+    }
+    const url = new URL(req.url);
+    const name = url.searchParams.get("public") === "1" ? decodeURIComponent(url.pathname.slice(1)) : "";
+    let channel = this.channels.get(name);
+    if (!channel) {
+      if (this.channels.size >= 256) return new Response("directory full", { status: 503 });
+      channel = new Channel();
+      this.channels.set(name, channel);
+    }
+    return channel.connect(() => this.channels.delete(name));
+  }
+}
+
 interface Env {
   ROOM: DurableObjectNamespace<Room>;
-  GAME: R2Bucket;          // the owner's own copy of the game (cloud/upload_game.py), never public
+  GAME?: R2Bucket;          // the owner's own copy of the game (cloud/upload_game.py), never public
   GAME_TOKEN?: string;     // secret: Authorization: Bearer <token> unlocks /game/*
 }
 
@@ -94,7 +118,7 @@ async function game(req: Request, env: Env): Promise<Response> {
   const origin = req.headers.get("Origin") || "";
   const cors: Record<string, string> = originOk(origin) ? { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": "Authorization", Vary: "Origin" } : {};
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-  if (!env.GAME_TOKEN) return new Response("not enabled", { status: 503, headers: cors });
+  if (!env.GAME || !env.GAME_TOKEN) return new Response("not enabled", { status: 503, headers: cors });
   if (!(await tokenOk(env, req))) return new Response("unauthorized", { status: 401, headers: cors });
   const key = decodeURIComponent(new URL(req.url).pathname.slice("/game/".length));
   const obj = key ? await env.GAME.get(key) : null;
@@ -104,9 +128,17 @@ async function game(req: Request, env: Env): Promise<Response> {
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    if (new URL(req.url).pathname.startsWith("/game/")) return game(req, env);
-    if (req.headers.get("Upgrade") !== "websocket") return new Response("F1 Challenge LAN relay. Connect with a WebSocket to /<room>.\n");
-    const room = decodeURIComponent(new URL(req.url).pathname.slice(1)).slice(0, 48) || "lobby";
-    return env.ROOM.get(env.ROOM.idFromName(room)).fetch(req);
+    const url = new URL(req.url);
+    if (url.pathname.startsWith("/game/")) return game(req, env);
+    const socket = req.headers.get("Upgrade") === "websocket";
+    const list = !socket && req.method === "GET" && url.pathname === "/rooms";
+    if (!socket && !list) return new Response("F1 Challenge LAN relay. Connect with a WebSocket to /<room>.\n");
+    let name;
+    try { name = decodeURIComponent(url.pathname.slice(1)); }
+    catch { return new Response("invalid room", { status: 400 }); }
+    const listed = socket && url.searchParams.get("public") === "1";
+    if (listed && !/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,23}$/.test(name)) return new Response("invalid room", { status: 400 });
+    const id = list || listed ? DIRECTORY : name.slice(0, 48) || "lobby";
+    return env.ROOM.get(env.ROOM.idFromName(id)).fetch(req);
   },
 };
