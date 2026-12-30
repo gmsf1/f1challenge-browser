@@ -84,6 +84,12 @@ def check(source, preview):
     check_trees(source, preview)
     cars = Counter()
     maps = noses = suits = 0
+    mp417 = {
+        driver + suffix + ".BMP": size
+        for driver in ("COULTHARD", "RAIKKONEN")
+        for suffix, size in [("", (2048, 2048)), ("WING", (512, 1024)), ("HELMET", (512, 512)), ("ARMS", (512, 512))]
+    }
+    mp417["MCLARENSTEERING.BMP"] = (1024, 512)
     for team in source.glob("SeasonData/Vehicles/*/*/TEAM.MAS"):
         dest = preview / team.relative_to(source)
         year = int(team.parent.name[:4])
@@ -92,6 +98,15 @@ def check(source, preview):
             continue
         old, new = unpack(team), unpack(dest)
         assert list(old) == list(new), team
+        if team.parent.name == "2002_MP4-17":
+            for name, size in mp417.items():
+                assert struct.unpack_from("<ii", new[name], 18) == size, name
+            for name in ("COULTHARD.BMP", "RAIKKONEN.BMP"):
+                # Sample the left, top and right islands of the orange lip (bottom-up BMP).
+                for x, y in [(2015, 161), (2010, 1008), (2015, 1875)]:
+                    offset = 54 + ((2047 - y) * 2048 + x) * 3
+                    b, g, r = new[name][offset : offset + 3]
+                    assert r > 220 and 30 < g < 110 and b < 50
         for driver in team.parent.iterdir():
             if driver.suffix.lower() != ".veh":
                 continue
@@ -120,6 +135,9 @@ def check(source, preview):
                         row = 54 + (height - 1 - y) * width * 3
                         assert 30 < max(raw[row + 19 * 3 : row + 238 * 3]) < 160
                     suits += 1
+                elif team.parent.name == "2002_MP4-17" and key in mp417:
+                    if key.endswith(("WING.BMP", "COULTHARD.BMP", "RAIKKONEN.BMP")):
+                        maps += 1
                 else:
                     assert raw[18:26] == old[key][18:26], key
                     maps += 1

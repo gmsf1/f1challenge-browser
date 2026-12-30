@@ -243,19 +243,35 @@ def ferrari(image):
 
 
 def mclaren(image):
+    # The two side maps mirror about row 1018. Replace the old stripes
+    # together so their taper meets the top map at the same height.
+    y, x = np.mgrid[144:176, 1810:2033]
+    f = (x - 1810) / 222
+    base = 149 + 8 * f
+    width = 2 + 12 * f**2
+    orange = np.clip(np.minimum(y - base, base + width - y) + 0.5, 0, 1)
+    side = [13, 17, 23] + orange[:, :, None] * [242, 48, -4]
+    strip = Image.fromarray(side.astype("uint8"))
+    image.paste(strip, (1810, 144))
+    image.paste(strip.transpose(Image.Transpose.FLIP_TOP_BOTTOM), (1810, 1861))
     draw = ImageDraw.Draw(image)
-    # Wrap the red-orange chin around the nose, including the underside.
-    for y, sign in [(158, -1), (1890, 1)]:
-        draw.polygon(
-            [
-                (1818, y - sign * 6),
-                (2006, y + sign * 3),
-                (2027, y + sign),
-                (2027, y - sign * 13),
-                (2004, y - sign * 12),
-            ],
-            (250, 57, 18),
-        )
+
+    # Cool silver crown and darker shoulders. Preserve the number, sponsors and fasteners.
+    y, x = np.mgrid[-100:100, 1220:2028]
+    edge = abs(y) / np.interp(x, [1220, 1642, 1900, 1970, 2028], [97, 74, 52, 39, 26])
+    panel = np.array(image.crop((1220, 910, 2028, 1110)), dtype=float)
+    silver = np.clip((panel.min(axis=2) - 90) / 90, 0, 1) * np.clip((x - 1220) / 120, 0, 1)
+    silver *= np.clip((1.06 - edge) * 12, 0, 1)
+    shine = 14 * np.exp(-((edge - 0.55) / 0.18) ** 2) - 28 * edge**3
+    panel += silver[:, :, None] * (shine[:, :, None] + [0, 5, 10])
+    image.paste(Image.fromarray(panel.clip(0, 255).astype("uint8")), (1220, 910))
+
+    # Wrap the orange lip onto the top map, leaving a small recessed cooling inlet.
+    for t in range(965, 1056):
+        d = abs(t - 1008)
+        start = round(2002 - 0.008 * d**2)
+        draw.line((start, t, 2031, t), (255, 62 + max(0, 20 - d), 18))
+    draw.rounded_rectangle((2017, 999, 2022, 1017), radius=2, fill=(31, 26, 26))
     for sign in (-1, 1):
         draw.line(
             [(1640, 1010 + sign * 72), (1870, 1010 + sign * 57), (1960, 1010 + sign * 51)], (45, 50, 57), 3

@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 import mas
+import upscale_mas
 import numpy as np
 from car_mesh import mclaren_nose, pack_part, triangles
 from grid_2002 import CONTROLS, EARLY_CONTROLS, paint
@@ -294,9 +295,10 @@ def wing(v, faces):
     return verts, faces
 
 
-def repack(source, dest, edits, paint_strength=None):
-    data, base, entries = mas.read(source)
-    files = {e["name"]: mas.blob(data, base, e) for e in entries}
+def repack(source, dest, edits, paint_strength=None, files=None):
+    if files is None:
+        data, base, entries = mas.read(source)
+        files = {e["name"]: mas.blob(data, base, e) for e in entries}
     for name, transform in edits.items():
         files[name] = transform(files[name])
     if paint_strength is not None:
@@ -315,6 +317,22 @@ def bitmap(image):
     out = io.BytesIO()
     image.save(out, "BMP")
     return out.getvalue()
+
+
+def mp417_maps(source):
+    # The all-car remaster already doubles body, wing and steering maps.
+    data, base, entries = mas.read(source)
+    body = next(e for e in entries if e["name"] == "COULTHARD.BMP")
+    stock = struct.unpack_from("<i", mas.blob(data, base, body), 18)[0] == 1024
+    targets = r"(COULTHARD|RAIKKONEN)(ARMS|HELMET)"
+    if stock:
+        targets += r"|(COULTHARD|RAIKKONEN)(WING)?|MCLARENSTEERING"
+    skip = rf"^(?!(?:{targets})\.BMP$)"
+    options = upscale_mas.options([str(source), "--max-out", "4194304", "--skip", skip])
+    if not (Path(upscale_mas.BIN) / "realesrgan-ncnn-vulkan").is_file():
+        options.method = "lanczos"
+    files, _ = upscale_mas.enhance(source, options)
+    return files
 
 
 def mp417_suit(raw):
@@ -551,7 +569,10 @@ def upgrade_team(source, dest):
             return remodel(raw, 1, wing)
 
         edits["MG25RWA.MTS"] = rear_wing
-    repack(source, dest, edits, paint_strength=0.19 if team == "McLaren" else 0.12)
+    if chassis == "2002_MP4-17":
+        repack(source, dest, edits, paint_strength=0.26, files=mp417_maps(source))
+    else:
+        repack(source, dest, edits, paint_strength=0.19 if team == "McLaren" else 0.12)
 
 
 # Only single-tree texture layouts. Keep mixed scenery, shadows and collision meshes intact.
