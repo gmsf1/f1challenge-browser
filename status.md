@@ -1,6 +1,8 @@
 # 1999–2002 graphics handoff
 
-Updated 30 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [22bbca65](https://22bbca65.f1challenge.pages.dev/) serves the working tree on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The pull request targets `main`.
+Updated 30 December 2026. [PR #3](https://github.com/gmsf1/f1challenge-browser/pull/3) is the remaster branch against main. Follow-up work is on `feat/mobile-control-layout`. [Cloudflare Pages](https://f1challenge.pages.dev/) serves [82fc7619](https://82fc7619.f1challenge.pages.dev/) with relay 22a591bf and the existing local launcher artwork and visitor counter.
+
+The launcher now supports customizing controls, analog steering, public and unlisted rooms, and deleting cached game files. Keep GRID_PATCHES=work/trees/grid when preparing Pages. With the supplied 7z, a fresh public host reached Practice 1 in Edge mobile emulation. The reported Mac and phone LAN crash remains unconfirmed. Physical fullscreen, two-player racing and a full lap still need device testing.
 
 ## Resume here
 

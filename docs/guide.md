@@ -84,6 +84,12 @@ On phones and narrow screens, tap the game menus directly. The gamepad icon show
 
 Turn the phone sideways to fill the available screen while driving. The 3D camera adapts to the screen ratio. The HUD and menu buttons keep their original proportions. The translucent controls sit over the track and accept repeated taps without requesting browser zoom. **Camera** replaces **Name** while driving. Tap it to cycle views, including the closer TV cockpit with HUD support. Tap **HUD** to show or hide the display. If Safari keeps the browser bars visible, try **Share → Add to Home Screen** and launch the game from its icon. You may need to select the archive again in that window.
 
+Open **Customize touch controls** in the launcher or tap the sliders next to the gamepad in the game. Choose **Arrows** or **Stick**. Drag a driving control or the camera, then adjust its size and opacity. Use ⇅ to move the editor out of the way. **Save** remembers positions separately for portrait and landscape on this browser. The menu keeps its original controls so you can still reach the icons.
+
+Slide horizontally from the point where you touch the stick. Lower **Sensitivity** for finer movements near the center. Increase **Travel** to move farther before reaching full lock. The defaults are 65% and 85 CSS pixels. The stick centers when you lift your thumb.
+
+**Delete cached game files** removes this site's installed and temporary games and their browser saves after confirmation. It leaves the original files and your control and graphics preferences alone.
+
 ## Picture quality
 
 After opening the game files, choose **Graphics** before starting solo or LAN play. The browser remembers your choice. **Full** is the default. **Medium** caps the picture at 720 pixels high. **Low** caps it at 480, reduces filtering and skips the final smoothing pass. Both reduce game detail and start with the extra effects off. For individual controls choose **In-game**, then open **Options → Display**. This also starts with the extra effects off. Archive sessions reset in-game settings when reopened.
@@ -200,7 +206,7 @@ The separate [lockstep server](../server/README.md) is experimental. AI and phys
 
 ## Cloudflare deployment
 
-The [hosted launcher](https://f1challenge.pages.dev/) uses Cloudflare Pages. [The Pages configuration](../cloud/pages/wrangler.jsonc) binds `LAN_RELAY` to the `f1challenge-relay` Worker in the same account. The Worker uses one Durable Object per room.
+The [hosted launcher](https://f1challenge.pages.dev/) uses Cloudflare Pages. [The Pages configuration](../cloud/pages/wrangler.jsonc) binds `LAN_RELAY` to the `f1challenge-relay` Worker in the same account. Unlisted rooms use separate Durable Objects. Public rooms share a directory object with isolated channels. The optional private game bucket is bound only if GAME_BUCKET is set at deploy time.
 
 Build the browser version first, install the dependencies for both Cloudflare projects and authenticate the Cloudflare CLI. For a new account, review [the relay configuration](../cloud/relay/cloudflare.config.ts) and deploy the Worker before publishing Pages.
 

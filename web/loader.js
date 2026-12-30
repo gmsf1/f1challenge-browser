@@ -32,7 +32,10 @@ const MARKER = '.installed.json';   // { version } once every file is copied
 const NETPLAY_BASE = new URL(params.get('netplay') || './', location.href).href.replace(/\/?$/, '/');
 const status = (t) => { $('status').textContent = t; };
 // the launcher's screens (index.html): loading, home, online, lobby
-const show = (view) => { for (const v of document.querySelectorAll('#panel .view')) v.classList.toggle('hidden', v.id !== 'view-' + view); };
+const show = (view) => {
+  for (const v of document.querySelectorAll('#panel .view')) v.classList.toggle('hidden', v.id !== 'view-' + view);
+  $('panel').scrollTop = 0;
+};
 let slowStart;
 const fail = (e) => {
   clearTimeout(slowStart);
@@ -737,25 +740,31 @@ async function clearNetSaves(session) {
   try { await root.removeEntry(netSaves(session), { recursive: true }); } catch { /* not there yet */ }
 }
 
-// ?playername=X: rename this browser's profile (the Save/<name>/ folder and its <name>.PLR / <name>.gal), which is the
-// name the game shows in the LAN lobby; two browsers on one machine would otherwise both play as "GMS"
+const validPlayerName = name => /^[A-Za-z0-9 _'\[\].-]{1,20}$/.test(name) && !name.endsWith('.') && !/^settings$/i.test(name);
+
+// A fresh archive can have no driver yet. Let the game fill in its defaults.
+// Never move the original profile or overwrite an existing player's files.
 async function setPlayerName(name) {
-  name = name.replace(/[\\/:*?"<>|\r\n]/g, '').trim();
-  if (!name) return;
-  try {
-    const save = await (await gameDir(false)).getDirectoryHandle('Save');
-    const names = [];
-    for await (const [n, h] of save.entries()) if (h.kind === 'directory') names.push(n);
-    if (names.includes(name)) return;
-    const old = names.includes('GMS') ? 'GMS' : names.find((n) => /^[^.]+$/.test(n) && n !== 'Settings');
-    if (!old) return;
-    const dir = await save.getDirectoryHandle(old);
-    for (const ext of ['PLR', 'gal']) {
-      try { await (await dir.getFileHandle(`${old}.${ext}`)).move(`${name}.${ext}`); } catch { /* optional file */ }
+  if (!validPlayerName(name)) return;
+  const save = await (await gameDir(false)).getDirectoryHandle('Save', {create:true});
+  const profiles = [];
+  for await (const [n, dir] of save.entries()) {
+    if (dir.kind !== 'directory') continue;
+    if (n.toLowerCase() === name.toLowerCase()) return;
+    for await (const [file, handle] of dir.entries()) {
+      if (file.toLowerCase() === n.toLowerCase() + '.plr') profiles.push({n, dir, handle});
     }
-    await dir.move(save, name);
-    console.log(`playername: profile ${old} -> ${name}`);
-  } catch (e) { console.warn('playername:', e); }
+  }
+  const profile = profiles.find(p => p.n === 'GMS') || profiles[0];
+  const dir = await save.getDirectoryHandle(name, {create:true});
+  const defaults = '[ Multiplayer Options ]\r\nMultiplayer Enum Type="0"\r\nAnnounce Host="0"\r\n';
+  await writeFile(await dir.getFileHandle(name + '.PLR', {create:true}), profile ? await profile.handle.getFile() : defaults);
+  if (profile) {
+    try {
+      const gal = await (await profile.dir.getFileHandle(profile.n + '.gal')).getFile();
+      await writeFile(await dir.getFileHandle(name + '.gal', {create:true}), gal);
+    } catch (e) { if (e.name !== 'NotFoundError') throw e; }
+  }
 }
 
 function showNetStatus(M, session) {
@@ -784,8 +793,8 @@ function showNetStatus(M, session) {
 
 // Virtual LAN (host/winsock.c, server/lan_relay.py): ?lan=ws://host:8765&room=name. The relay hands out our player id (our
 // address 10.77.0.<id>) before the game starts, so the game never sees the wrong one; frames arriving before the module is up wait.
-async function lanConnect(base, room) {
-  const ws = new WebSocket(base.replace(/\/$/, '') + '/' + encodeURIComponent(room));
+async function lanConnect(base, room, listed) {
+  const ws = new WebSocket(base.replace(/\/$/, '') + '/' + encodeURIComponent(room) + (listed ? '?public=1' : ''));
   ws.binaryType = 'arraybuffer';
   const lan = { ws, id: 0, queue: [], M: null };
   const connectionError = () => new Error('Could not connect to the LAN relay at ' + base);
@@ -831,11 +840,21 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
     $('retry').classList.remove('hidden');
   }, 30000);
   if (session) await clearNetSaves(session);
-  if (params0.get('playername')) await setPlayerName(params0.get('playername'));
+  const name = params0.get('playername');
   let lan = null;
   if (params0.get('lan')) {
-    lan = await lanConnect(params0.get('lan'), params0.get('room') || 'lobby');
+    const room = params0.get('room') || 'lobby';
+    const listed = params0.get('public') === '1';
+    lan = await lanConnect(params0.get('lan'), room, listed);
+    const badge = $('netstatus');
+    badge.className = 'lan';
+    badge.textContent = [listed ? 'Public' : 'LAN', room, name, 'Multiplayer → LAN'].filter(Boolean).join(' · ');
+    lan.ws.onclose = () => {
+      badge.classList.add('bad');
+      badge.textContent = 'Disconnected from ' + room + '. Reopen multiplayer to reconnect.';
+    };
   }
+  if (name) await setPlayerName(name);
   sizeCanvas();
   const script = document.createElement('script');
   script.src = 'build/recomp.js';
@@ -847,7 +866,12 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
   const M = await createRecomp({
     workerPoolSize: IOS ? 8 : 16,
     arguments: ['/opfs/' + gamePath],
-    onAbort: () => fail(new Error(`Could not run ${exe}. Check your installed game version, mod files and available memory.`)),
+    onAbort: reason => {
+      if (lan) lan.ws.close();
+      console.error('Game stopped', reason);
+      fail(new Error(lan ? `Multiplayer stopped in room ${params0.get('room')}. ${String(reason || 'Engine stopped').slice(0,150)}`
+                         : `Could not run ${exe}. Check your installed game version, mod files and available memory.`));
+    },
     onExit: code => fail(new Error(`${exe} exited (code ${code}). Check that the installed game and mod files are complete.`)),
     print: (t) => console.log(t),
     printErr: (t) => {
@@ -936,7 +960,7 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
           clearTimeout(slowStart);
           slowStart = null;
           $('panel').classList.add('hidden');
-          setupTouchControls();
+          setupTouchControls(session ? null : M._input_steering);
           fullscreenTip();
         }
         due = Math.max(due + 1000 / 60, t - 4);
@@ -1015,22 +1039,66 @@ async function boot() {
     if (params.has('autoplay') && (match || (!requested && games.length === 1))) $('play').click();
   };
   $('play').onclick = () => run().catch(fail);
-  $('go-online').onclick = () => {   // the game's own multiplayer over the virtual LAN
-    try { $('lan-room').value = localStorage.getItem('rc-lan-room') || ''; $('lan-url').value = localStorage.getItem('rc-lan-url') || ''; $('lan-name').value = localStorage.getItem('rc-lan-name') || ''; } catch { /* storage blocked */ }
+  const hosted = () => PAGES && $('lan-url').value.trim().replace(/\/$/, '') === PUBLIC_RELAY;
+  const listed = () => hosted() && $('lan-public').value === 'public';
+  let refreshing = false;
+  async function refreshRooms() {
+    if (refreshing || !hosted() || $('view-lan').classList.contains('hidden')) return;
+    refreshing = true;
+    const list = $('public-rooms');
+    try {
+      const response = await fetch('/relay/rooms', {cache:'no-store', signal:AbortSignal.timeout(8000)});
+      if (!response.ok) throw new Error();
+      const rooms = await response.json();
+      const entries = rooms.map(({name, players, limit}) => {
+        const button = document.createElement('button');
+        button.disabled = players >= limit;
+        button.textContent = (button.disabled ? 'Full' : 'Join') + ' · ' + name + ' · ' + players + '/' + limit;
+        button.onclick = () => {
+          $('lan-room').value = name;
+          $('lan-public').value = 'public';
+          $('lan-start').click();
+        };
+        return button;
+      });
+      list.replaceChildren(...(entries.length ? entries : ['No public rooms yet. Start one below.']));
+    } catch { list.textContent = 'Room list unavailable. Retry or enter a room by name.'; }
+    finally { refreshing = false; }
+  }
+  $('refresh-rooms').onclick = refreshRooms;
+  $('lan-url').oninput = () => {
+    for (const id of ['room-list','room-visibility']) $(id).classList.toggle('hidden', !hosted());
+    refreshRooms();
+  };
+  setInterval(() => { if (!document.hidden) refreshRooms(); }, 15000);
+  $('go-online').onclick = () => {
+    try {
+      $('lan-room').value = localStorage.getItem('rc-lan-room') || '';
+      $('lan-url').value = localStorage.getItem('rc-lan-url') || '';
+      $('lan-name').value = localStorage.getItem('rc-lan-name') || '';
+      $('lan-public').value = localStorage.getItem('rc-lan-public') || ($('lan-room').value ? 'unlisted' : 'public');
+    } catch {}
     if (!$('lan-url').value) $('lan-url').value = PUBLIC_RELAY || 'ws://localhost:8765';
     show('lan');
-    $('lan-room').focus();
+    $('lan-url').oninput();
   };
   $('lan-start').onclick = () => {
     const room = $('lan-room').value.trim() || 'f1', url = $('lan-url').value.trim(), name = $('lan-name').value.trim();
-    if (!/^wss?:\/\//.test(url)) { $('lan-msg').textContent = 'The relay address starts with ws:// or wss://.'; return; }
-    try { localStorage.setItem('rc-lan-room', room); localStorage.setItem('rc-lan-url', url); localStorage.setItem('rc-lan-name', name); } catch { /* storage blocked */ }
-    if (sessionVersion) {
-      const query = new URLSearchParams({lan: url, room, playername: name});
-      run(null, query).catch(fail);
-      return;
+    const message = $('lan-msg');
+    if (!/^wss?:\/\//.test(url)) { message.textContent = 'The relay address starts with ws:// or wss://.'; return; }
+    if (listed() && !/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,23}$/.test(room)) {
+      message.textContent = 'Start the public room name with a letter or number. Use letters, numbers, spaces, _ or -.'; return;
     }
-    location.search = '?autoplay&gameIndex=' + $('game-exe').selectedIndex + '&lan=' + encodeURIComponent(url) + '&room=' + encodeURIComponent(room) + (name ? '&playername=' + encodeURIComponent(name) : '');
+    if (name && !validPlayerName(name)) { message.textContent = "Use letters, numbers, spaces or . _ ' - [ ] in your name."; return; }
+    try {
+      localStorage.setItem('rc-lan-room', room);
+      localStorage.setItem('rc-lan-url', url);
+      localStorage.setItem('rc-lan-name', name);
+      localStorage.setItem('rc-lan-public', listed() ? 'public' : 'unlisted');
+    } catch {}
+    const query = new URLSearchParams({lan:url, room, playername:name});
+    if (listed()) query.set('public', '1');
+    run(null, query).catch(fail);
   };
   for (const b of document.querySelectorAll('[data-go]')) b.onclick = () => show(b.dataset.go);
   $('archive').onchange = $('folder').onchange = async (e) => {
@@ -1079,6 +1147,20 @@ async function boot() {
       showPicker(err.message);
     }
   };
+  $('clear-game').onclick = async () => {
+    if (!confirm('Delete this site’s cached game files and browser saves, including driver profiles? Your original archive or folder, graphics settings and control layouts will stay on this device.')) return;
+    try {
+      assets?.close();
+      const root = await navigator.storage.getDirectory();
+      const games = [];
+      for await (const key of root.keys()) {
+        if (key === 'rcgame' || key === 'rcstream' || /^rcnetplay-\d+$/.test(key)) games.push(key);
+      }
+      for (const key of games) await root.removeEntry(key, {recursive:true});
+      try { sessionStorage.removeItem(IOS_LAUNCH); } catch {}
+      location.replace(location.pathname + '?choose');
+    } catch { fail(new Error('Could not clear all game files. Close other game tabs and retry.')); }
+  };
   $('reset').onclick = (e) => { e.preventDefault(); show('loading'); showPicker('Choose a ZIP, 7z or installed game folder.'); };
   // WebKit can reload the tab without delivering an error during startup.
   let interrupted;
@@ -1126,77 +1208,19 @@ async function boot() {
   catch (err) { showPicker(err.message); }
 }
 
-// ------------------------------------------------------------------ touch controls
-
-function setupTouchControls() {
-  const mobile = matchMedia('(pointer: coarse), (max-width: 760px), (max-width: 1000px) and (max-height: 500px)');
-  const pad = $('touch-pad');
-  // Safari can synthesize a double-tap zoom even after the pointer event was handled.
-  pad.addEventListener('touchend', e => e.preventDefault(), { passive: false });
-  $('stage').addEventListener('dblclick', e => {
-    if (e.target.closest('#touch-pad, #game-tools, canvas')) e.preventDefault();
-  });
-  const held = new Map();
-  let restartTimer;
-  const send = (button, down) => {
-    button.classList.toggle('held', down);
-    window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code: button.dataset.code }));
-  };
-  const release = (id) => {
-    const button = held.get(id);
-    if (!button) return;
-    held.delete(id);
-    if ([...held.values()].includes(button)) return;
-    if (button.classList.contains('holding')) {
-      clearTimeout(restartTimer);
-      button.classList.remove('holding');
-    }
-    if (button.classList.contains('held')) send(button, false);
-  };
-  const reset = () => held.forEach((_, id) => release(id));
-  pad.addEventListener('pointerdown', (e) => {
-    const button = e.target.closest('button');
-    if (!button || e.button !== 0) return;
-    e.preventDefault();
-    button.setPointerCapture(e.pointerId);
-    held.set(e.pointerId, button);
-    if (button.classList.contains('held') || button.classList.contains('holding')) return;
-    if (button.id !== 'restart') return send(button, true);
-    button.classList.add('holding');
-    restartTimer = setTimeout(() => {
-      button.classList.remove('holding');
-      send(button, true);
-    }, 800);
-  });
-  pad.addEventListener('pointermove', (e) => {
-    const button = held.get(e.pointerId);
-    if (button?.id === 'restart' && !button.contains(document.elementFromPoint(e.clientX, e.clientY))) release(e.pointerId);
-  });
-  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    pad.addEventListener(event, (e) => release(e.pointerId));
-  }
-  pad.addEventListener('contextmenu', (e) => e.preventDefault());
-  window.addEventListener('blur', reset);
-  window.addEventListener('resize', reset);
-  document.addEventListener('visibilitychange', reset);
-  $('touch-toggle').onclick = () => {
-    reset();
-    $('touch-toggle').setAttribute('aria-pressed', !pad.classList.toggle('hidden'));
-  };
-  const update = () => $('stage').classList.toggle('mobile', mobile.matches);
-  mobile.addEventListener('change', update);
-  update();
-}
-
 // ------------------------------------------------------------------ fullscreen
 
 // The stage goes fullscreen with its overlays. Alt+Enter (Option+Enter on a Mac) toggles it and is caught
 // before the game's own key handling so Enter doesn't also reach a menu.
 function setupFullscreen() {
   const stage = $('stage');
+  const help = $('fullscreen-help');
+  let helpTimer;
   const active = () => document.fullscreenElement || document.webkitFullscreenElement || stage.classList.contains('expanded');
   const toggle = async () => {
     $('canvas').focus();
+    clearTimeout(helpTimer);
+    help.classList.add('hidden');
     const request = stage.requestFullscreen || stage.webkitRequestFullscreen;
     if (stage.classList.contains('expanded')) {
       stage.classList.remove('expanded');
@@ -1205,7 +1229,22 @@ function setupFullscreen() {
     }
     if (active()) return (document.exitFullscreen || document.webkitExitFullscreen).call(document);
     // Some mobile browsers only offer native fullscreen for video.
-    try { if (request) return await request.call(stage); } catch {}
+    if (request) {
+      try {
+        if (stage.requestFullscreen) await stage.requestFullscreen({navigationUI:'hide'});
+        else stage.webkitRequestFullscreen();
+        if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      } catch {
+        try { await request.call(stage); if (active()) return; } catch {}
+      }
+    }
+    if (!navigator.standalone && !matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches) {
+      help.textContent = IOS
+        ? 'For a view without browser bars, use Safari → Share → Add to Home Screen. Enable Open as Web App if shown, then launch from the icon.'
+        : 'This browser kept its toolbar. Try Install app or Add to Home Screen from the browser menu.';
+      help.classList.remove('hidden');
+      helpTimer = setTimeout(() => help.classList.add('hidden'), 8000);
+    }
     stage.classList.add('expanded');
     sync();
   };
@@ -1227,15 +1266,19 @@ function setupFullscreen() {
   window.addEventListener('keydown', swallow, true);
   window.addEventListener('keyup', swallow, true);
   const sync = () => {
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      stage.classList.remove('expanded');
+      help.classList.add('hidden');
+    }
     $('fs').setAttribute('aria-pressed', !!active());
     $('fs-icon').setAttribute('d', active() ? 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5' : 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5');
-    $('fs').title = active() ? 'Exit fullscreen (Alt+Enter or Esc)' : 'Fullscreen (Alt+Enter)';
+    $('fs').title = stage.classList.contains('expanded') ? 'Exit expanded view' : active() ? 'Exit fullscreen (Alt+Enter or Esc)' : 'Fullscreen (Alt+Enter)';
   };
   document.addEventListener('fullscreenchange', sync);
   // fullscreen needs a user gesture: the first click or key once the game is running enters it (?fullscreen=0 turns that off)
   if (params.get('fullscreen') !== '0') {
     const auto = (e) => {
-      if ($('panel').classList.contains('hidden') === false || (e.type === 'keydown' && e.code === 'Escape')) return;
+      if (stage.classList.contains('preview') || $('panel').classList.contains('hidden') === false || (e.type === 'keydown' && e.code === 'Escape')) return;
       window.removeEventListener('pointerdown', auto, true); window.removeEventListener('keydown', auto, true);
       if (!active() && !stage.classList.contains('mobile') && !e.target.closest?.('#game-tools')) toggle();
     };
@@ -1393,6 +1436,7 @@ function setupKbdHelp() {
   apply();
 }
 
+const connectControlLayout = setupControlLayout();
 setupFullscreen();
 setupKbdHelp();
 boot().catch(fail);
