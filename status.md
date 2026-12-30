@@ -1,6 +1,6 @@
 # 1999–2002 graphics handoff
 
-Updated 29 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [8a1a8565](https://8a1a8565.f1challenge.pages.dev/) serves input fix `7c9fdcb` on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The branch has not been pushed to GitHub.
+Updated 30 December 2026 on `remaster/2002-grid`, branched from `feat/albert-park-assets` at `ece58d0`. Keep committing graphics work on this branch. Cloudflare Pages production [22bbca65](https://22bbca65.f1challenge.pages.dev/) serves the working tree on [f1challenge.pages.dev](https://f1challenge.pages.dev/). The pull request targets `main`.
 
 ## Resume here
 
@@ -10,6 +10,10 @@ The priority is a realistic 2002 season look, especially Ferrari and McLaren. Ke
 
 ## Mobile controls
 
+- On track the mobile camera fills the landscape viewport. The HUD and menu hit targets stay in the centered 4:3 area. The translucent controls use safe-area insets and suppress double-tap zoom. At the name prompt tap **Name**, type up to 25 characters, tap **Type** and confirm with the in-game checkmark. **Camera** replaces **Name** on track.
+- `tests/mobile.cjs` passed on 19 viewport sizes. The separate layout checks in `work/wide/` covered 33 sizes in Chromium and WebKit. Both engines registered repeated taps at 100% zoom. Edge phone emulation on production created a profile from the original 7z. Check Safari on a physical phone for keyboard and fullscreen behavior.
+- Use [the local picker](http://localhost:8014/?choose) to test ZIP and 7z imports. The stock 1,807-file 7z matched the team, tyre, circuit and tree patches. Camera cycles through the closer TV cockpit with HUD support. Mobile controls include Limiter, Mirrors, HUD and hold-to-restart. The launcher remembers Low, Medium, Full or In-game.
+- After an iPhone 15 Pro refresh report, the iOS launcher now stages 7z files in temporary browser storage and retries interrupted launches on Low when the user presses Play again. In Edge emulation the WebAssembly buffer fell from 2,624 to 1,472 MiB and startup workers from 16 to 8. WebKit tested recovery and headless engine startup separately. Physical iPhone memory use and gameplay still need verification.
 - Reproduced missed bottom menu taps with a 1024 × 768 import. The pointer now follows the Direct3D back buffer size instead of assuming 640 × 480. Touch hover, press and release span game frames so a slow render cannot swallow the tap. The mobile layout keeps driving controls clear of the bottom menu row.
 - Verified the HTML, loader, JS and WASM byte for byte on 8014 and production. The Edge local and Chrome deployment checks in `tests/mobile.cjs` covered 17 viewport sizes with simulated input. With a 720 × 1612 emulated screen and a 1024 × 768 game, taps reached [Select Circuit](work/align/check-circuit.jpg) and the [Albert Park pits](work/align/check-pit.jpg). A 1280 × 960 game also accepted Back at a simulated 230 ms between frames. Physical devices remain unverified.
 - The gamepad button toggles the [touch controls](docs/guide.md#mobile-controls). Mobile fullscreen uses the stage so the buttons stay visible. Browsers without native fullscreen can fill the page.

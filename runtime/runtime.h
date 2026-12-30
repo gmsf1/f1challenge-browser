@@ -14,17 +14,14 @@ extern char g_trap_msg[256];
 #define GUEST_STACK_TOP        0x00300000u
 #define GUEST_STACK_SIZE       0x00200000u
 #define GUEST_HEAP_BASE        0x10000000u
-/* Natively the guest gets a full 4 GiB reservation. In the browser (wasm32) it must share a 4 GiB
-   memory with everything else, so the heap and VirtualAlloc ranges are compacted: Cricket peaked at
-   ~125 MB of heap; F1 track loading needs more (no coalescing in heap_alloc), hence 1 GB of heap and 768 MB of virtual allocations (mostly mapped archives).
-   The upscaled textures of tools/upscale_mas.py are four times the pixels (the 2002 cars, tracks with --grain) and the archives are read into the
-   heap rather than mapped (virtual allocations stay near 0 MB in the sessions tried): 1.5 GB of heap and 256 MB of virtual allocations. Guest pointers
-   stay below 0x80000000, as the game compares some of them as signed. */
+/* Keep wasm guest pointers below 0x80000000 for signed comparisons. The compact
+   layout leaves 704 MiB for the game heap and 64 MiB for VirtualAlloc. */
 #ifdef __EMSCRIPTEN__
-#define GUEST_SPACE            0x80000000ull
-#define GUEST_HEAP_HI          0x70000000u
-#define GUEST_VALLOC_LO        0x70000000u
-#define GUEST_VALLOC_HI        0x80000000u
+extern int g_compact_memory;
+#define GUEST_SPACE            (g_compact_memory ? 0x40000000u : 0x80000000u)
+#define GUEST_HEAP_HI          (g_compact_memory ? 0x3c000000u : 0x70000000u)
+#define GUEST_VALLOC_LO        GUEST_HEAP_HI
+#define GUEST_VALLOC_HI        GUEST_SPACE
 #else
 #define GUEST_SPACE            0x100000000ull
 #define GUEST_HEAP_HI          0x60000000u

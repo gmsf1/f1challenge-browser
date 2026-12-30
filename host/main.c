@@ -148,9 +148,15 @@ int main(int argc, char **argv) {
     /* Recompiled code nests one host frame per guest call, so give the game a generous host stack. */
     pthread_attr_t at;
     pthread_attr_init(&at);
-    pthread_attr_setstacksize(&at, 256u << 20);
+    size_t stack_mb = 256;
+#ifdef __EMSCRIPTEN__
+    if (g_compact_memory) stack_mb = 64;
+#endif
+    pthread_attr_setstacksize(&at, stack_mb << 20);
     pthread_t th;
-    pthread_create(&th, &at, game_main, NULL);
+    int err = pthread_create(&th, &at, game_main, NULL);
+    pthread_attr_destroy(&at);
+    if (err) { fprintf(stderr, "cannot start game thread: %s\n", strerror(err)); return 1; }
     if (getenv("RC_WATCHDOG")) {
         pthread_t wd;
         pthread_create(&wd, NULL, watchdog, (void *)(intptr_t)atoi(getenv("RC_WATCHDOG")));

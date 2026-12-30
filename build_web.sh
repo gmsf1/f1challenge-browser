@@ -38,7 +38,7 @@ HOST_NODE="$(ls "$B"/host/*.o | grep -v '/main.o$' | grep -v '/render_wgpu.o$') 
 
 # Browser build: page thread renders (WebGPU), game files from OPFS, modular loader for loader.js
 emcc -pthread ${LINKOPT:-$OPT} --profiling-funcs -o "$B/www/recomp.js" "$B"/runtime.o "$B"/interp.o $HOST_WEB "$B"/obj/*.o \
-    --use-port=emdawnwebgpu -sWASMFS -sPROXY_TO_PTHREAD -sPTHREAD_POOL_SIZE=16 -sALLOW_MEMORY_GROWTH \
+    --use-port=emdawnwebgpu -sWASMFS -sPROXY_TO_PTHREAD "-sPTHREAD_POOL_SIZE=Module['workerPoolSize']||16" -sALLOW_MEMORY_GROWTH \
     -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=32MB -sENVIRONMENT=web,worker \
     --post-js web/stream-assets.js -sMODULARIZE -sEXPORT_NAME=createRecomp -sEXPORTED_RUNTIME_METHODS=ENV,wasmMemory -sEXIT_RUNTIME=0 $EXTRA_LINK
 # Firefox rejects any typed array over 2 GB as setBindGroup's dynamic offsets, and the bindings pass a view of

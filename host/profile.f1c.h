@@ -16,15 +16,31 @@
 /* The Display option "Shadows" (PLR "Shadows", 0 to 3): the live value is the first dword of its settings entry, read directly by the shadow drawing. */
 #define PROFILE_GAME_SHADOWS 0x7cf860u
 
-/* 0x4fa352 sets mip levels to skip = 3 - Texture Detail. 3 keeps full resolution, 4 underflows the loop at 0x550175.
- * Then dust, smoke, skids, particles, track, player, opponent, pit crew, special FX, lighting and shadows. */
-#define PROFILE_MAX_DETAIL { { 0x7cf65cu, 3 }, { 0x7cfd34u, 4 }, { 0x7cfd58u, 4 }, { 0x7cfd7cu, 4 }, { 0x7cfda0u, 4 }, \
-                             { 0x7cfb90u, 3 }, { 0x7cf7f4u, 3 }, { 0x7cf818u, 3 }, { 0x7cf884u, 3 }, { 0x7cf8a8u, 4 }, \
-                             { 0x7cfc68u, 2 }, { PROFILE_GAME_SHADOWS, 3 } }
+#include <stdlib.h>
+#include <string.h>
 
-/* Display presets: the function at 0x4ae9f0 applies level 1 to 4 (Low to the top level, which sets every option to its maximum) through a jump table at
- * 0x4af1f4. Every level is pointed at the top one's code, so whichever preset the profile holds, the display options are at their highest. */
-#define PROFILE_POKES do { for (uint32_t k_ = 0; k_ < 3; k_++) W32(0x4af1f4u + 4 * k_, 0x4af046u); } while (0)
+/* RC_MAXDETAIL=0 releases both the preset table and the per-frame overrides. */
+static inline int profile_detail(void) {
+    const char *mode = getenv("RC_MAXDETAIL");
+    if (mode && !strcmp(mode, "0")) return 0;
+    if (mode && !strcmp(mode, "low")) return 1;
+    if (mode && !strcmp(mode, "medium")) return 2;
+    return 3;
+}
+
+/* Low, Medium, Full. Texture detail must stay <= 3 (mip skip is 3 - detail).
+ * Then dust, smoke, skids, particles, track, player, opponent, pit crew, FX, lighting and shadows. */
+#define PROFILE_DETAIL_LEVELS { \
+    {0x7cf65cu, {1,2,3}}, {0x7cfd34u, {1,1,4}}, {0x7cfd58u, {1,1,4}}, {0x7cfd7cu, {1,1,4}}, \
+    {0x7cfda0u, {1,1,4}}, {0x7cfb90u, {0,1,3}}, {0x7cf7f4u, {1,2,3}}, {0x7cf818u, {1,1,3}}, \
+    {0x7cf884u, {0,0,3}}, {0x7cf8a8u, {1,2,4}}, {0x7cfc68u, {0,1,2}}, {PROFILE_GAME_SHADOWS, {1,2,3}} }
+
+/* Use the game's own preset for profiles with Basic Display enabled. */
+#define PROFILE_POKES do { \
+    static const uint32_t presets[] = {0, 0x4aea0au, 0x4aec76u, 0x4af046u}; \
+    uint32_t preset = presets[profile_detail()]; \
+    if (preset) for (uint32_t i = 0; i < 4; ++i) W32(0x4af1f4u + 4 * i, preset); \
+} while (0)
 
 /* The game switches its controls to a joystick whenever DirectInput lists one, so none is listed unless RC_PADS asks. */
 #define PROFILE_DEFAULT_PADS 0

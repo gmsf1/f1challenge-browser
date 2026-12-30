@@ -11,7 +11,7 @@ You can [play the hosted build](https://f1challenge.pages.dev/) without installi
 | Python 3, `venv`, Capstone and pefile | Translate x86 functions into C |
 | [Ghidra 12](https://ghidra-sre.org/) and a compatible JDK | Export the game's function list |
 | [Emscripten](https://emscripten.org/) with `emcc` on your path | Compile WebAssembly with threads, WasmFS and the emdawnwebgpu port |
-| Node.js and npm | Install the ZIP reader and run the headless build |
+| Node.js and npm | Install the ZIP and 7z readers and run the headless build |
 | Your own readable v1.0.2.6 executable | Supply the original game image for translation |
 
 The original retail disc executable uses SafeDisc. This project does not include or remove copy protection. Use a compatible, readable executable that you own. A mod that runs in the browser may have a different launcher and is unsuitable as the translator input.
@@ -48,7 +48,7 @@ On macOS you can also double-click [Start.command](../Start.command). Stop the s
 
 | Address | What opens there |
 | --- | --- |
-| [localhost:8007](http://localhost:8007/) | Normal launcher with a ZIP or folder picker |
+| [localhost:8007](http://localhost:8007/) | Normal launcher with a ZIP, 7z or folder picker |
 | [localhost:8009](http://localhost:8009/?autoplay) | Optional [Toyota preview](#toyota-preview) server |
 | [localhost:8010](http://localhost:8010/) | Automatic launch when `work/remastered/SeasonData/Vehicles` is present |
 
@@ -70,17 +70,27 @@ The native script regenerates `out_all/`. Run `./tools/translate_f1c.sh` again b
 
 </details>
 
+## Archive imports
+
+Open one unencrypted ZIP or 7z containing a complete installation. ZIP reads large assets on demand. For 7z the browser unpacks the archive locally in a worker before starting the game. On devices with limited memory, use ZIP or select the extracted folder. Archive sessions have temporary saves.
+
+On iPhone and iPad, use a regular browser tab with enough free storage for the unpacked game. The launcher copies 7z files into temporary browser storage before **Play Solo** to release the archive from memory. If the tab reloads before the first frame, the launcher can reuse that copy and selects **Low** for the retry. Your saved graphics preference stays unchanged.
+
 ## Mobile controls
 
-On phones and narrow screens, tap the game menus directly. The gamepad icon shows or hides the driving buttons. Hold a steering arrow with one thumb and **Gas** or **Brake** with the other. **Gear −** and **Gear +** shift down and up. **Menu** sends Esc and **Pause** sends P. These buttons use the default keyboard assignments.
+When the game asks for a name, tap **Name** at the top left. Use the phone keyboard, tap **Type**, then tap the checkmark in the game. You can reopen **Name** to correct the text before confirming. Names can contain up to 25 characters.
 
-Turn the phone sideways for a larger view. The camera and fullscreen buttons stay visible at the top. If the browser blocks native fullscreen, the game fills the available page and the browser bars may remain visible.
+On phones and narrow screens, tap the game menus directly. The gamepad icon shows or hides the driving buttons. Hold a steering arrow with one thumb and **Gas** or **Brake** with the other. **Gear −** and **Gear +** shift down and up. **Menu** sends Esc and **Pause** sends P. Tap **Limiter** for the pit speed limiter (E), **Mirrors** for cockpit mirrors (1) and **HUD** for the driving display (2). Hold **Restart** for 0.8 seconds to restart a race (Y). Slide off or release early to cancel. These buttons use the default keyboard assignments.
+
+Turn the phone sideways to fill the available screen while driving. The 3D camera adapts to the screen ratio. The HUD and menu buttons keep their original proportions. The translucent controls sit over the track and accept repeated taps without requesting browser zoom. **Camera** replaces **Name** while driving. Tap it to cycle views, including the closer TV cockpit with HUD support. Tap **HUD** to show or hide the display. If Safari keeps the browser bars visible, try **Share → Add to Home Screen** and launch the game from its icon. You may need to select the archive again in that window.
 
 ## Picture quality
 
+After opening the game files, choose **Graphics** before starting solo or LAN play. The browser remembers your choice. **Full** is the default. **Medium** caps the picture at 720 pixels high. **Low** caps it at 480, reduces filtering and skips the final smoothing pass. Both reduce game detail and start with the extra effects off. For individual controls choose **In-game**, then open **Options → Display**. This also starts with the extra effects off. Archive sessions reset in-game settings when reopened.
+
 On localhost and Cloudflare Pages, move the pointer over the game to reveal **Remastered**. The renderer adds distance haze, local contrast, a filmic tone curve, vehicle paint reflections and soft vehicle shadows. It applies motion blur and ambient occlusion to the scenery before drawing the HUD. The screen-space sun effect is disabled.
 
-The browser starts at full resolution up to 2× pixel density. When rendering repeatedly misses the 60 FPS target on a large canvas, it reduces the internal dimensions in 20% steps down to a minimum picture height of 1080 pixels. The cars, track meshes and effects stay in place. Resizing the game window or switching fullscreen restores the initial scale.
+Full and In-game start at up to 2× pixel density. When rendering repeatedly misses the 60 FPS target on a large canvas, the browser reduces the internal dimensions in 20% steps down to a minimum picture height of 1080 pixels. The cars, track meshes and effects stay in place. Resizing the game window or switching fullscreen restores the selected scale.
 
 Append settings to the launcher URL. [Try reduced motion blur with stronger contact shading](https://f1challenge.pages.dev/?rc_motion=0.5&rc_ao=1.2).
 
@@ -92,7 +102,7 @@ Append settings to the launcher URL. [Try reduced motion blur with stronger cont
 | `?rc_smooth=0` | Disable interpolation between 3D frames |
 | `?rc_post=0` | Disable FXAA and edge-limited sharpening on the letterboxed 640 × 480 picture |
 | `?rc_no_aa_filter=1` | Reduce anisotropic filtering from 16× to 8× where the game requested trilinear filtering |
-| `?rc_maxdetail=0` | Disable the per-frame graphics overrides |
+| `?rc_maxdetail=0` | Use the game's display presets and disable per-frame detail overrides |
 
 <details>
 <summary><strong>Rendering details and tradeoffs</strong></summary>
@@ -201,11 +211,13 @@ npm run deploy --prefix cloud/relay
 (cd cloud/pages && ../site/node_modules/.bin/wrangler pages deploy --project-name f1challenge --branch main --force)
 ```
 
-[prepare.sh](../cloud/prepare.sh) stages the web assets, ZIP reader, license and WebAssembly build in `cloud/site/public`. Its `_headers` file enables cross-origin isolation. Keep your game files outside that directory.
+[prepare.sh](../cloud/prepare.sh) stages the web assets, ZIP and 7z readers, licenses and WebAssembly build in `cloud/site/public`. Its `_headers` file enables cross-origin isolation. Keep your game files outside that directory.
 
 ### Graphics patches on Pages
 
-The Pages build can apply [graphics patches](../web/grid.mjs) in memory to matching team archives, dry tyre maps, track archives and scene files. Players supply the files. A local SHA-256 check skips unknown versions, including edited team archives. A failed download falls back to the imported archive. Patches retain the imported resolution. The WebGPU toggle changes rendering effects independently. Tree patches apply on track load. Each matching scene disables camera-facing rotation for its rebuilt trees.
+On localhost and Pages, ZIP, 7z and folder imports use the same [graphics patches](../web/grid.mjs). The game applies them in memory when it reads matching team archives, dry tyre maps, track archives and scenes. A local SHA-256 check skips unknown versions, including edited team archives. A failed download falls back to the imported archive. Patches retain the imported texture resolution. The **Remastered** toggle changes rendering effects independently. Tree patches apply on track load. Each matching scene disables camera-facing rotation for its rebuilt trees.
+
+The local server uses the patches staged in `cloud/site/public/grid` by default. To use a generated set directly, run `GRID_PATCHES=work/grid-patches python3 web/serve.py --port 8014 --game ''`. Open [the file picker](http://localhost:8014/?choose) to test a fresh import. Without a patch index, the game uses the original assets.
 
 To include both stock and upscaled inputs, build the remastered preview above, then run these steps before the Pages deploy command. Set `GRID_PATCHES` on the final preparation step. Running it again without the variable stages an empty patch index.
 
@@ -238,18 +250,19 @@ Use environment variables with the native and Node builds. In the browser use lo
 The [mod import test](../tests/mod_import.cjs) opens a fresh Edge session with a 340 MiB quota for each input. With Playwright available to Node, serve the launcher using `python3 web/serve.py --game ''` and run this in a second terminal with your own game paths.
 
 ```sh
-node tests/mod_import.cjs "/path/to/game.zip" "/path/to/installed-game"
+TEST_ORIGIN=http://localhost:8007 node tests/archives.cjs  # requires 7zz
+node tests/mod_import.cjs "/path/to/game.7z" "/path/to/game.zip" "/path/to/installed-game"
 ```
 
 ### Compiled defaults
 
 The game can overwrite player settings as a session starts. [The translation patches](../host/f1c.patches) adjust the Beginner and Novice difficulty presets at `0x4adf10` so Braking Point Assistance, Spin Recovery and Pit Lane Assistance start off.
 
-[The F1 profile](../host/profile.f1c.h) directs display levels 1–4 at `0x4ae9f0` to the highest preset through the table at `0x4af1f4`. Texture Detail stays at 3 to retain all mip levels. Setting it to 4 would produce a negative mip skip count. Run the translation script again after editing the defaults, then rebuild WebAssembly.
+[The F1 profile](../host/profile.f1c.h) applies the selected launcher preset through the table at `0x4af1f4` and the per-frame detail values. In-game leaves both under game control. The maximum Texture Detail value is 3 because 4 would produce a negative mip skip count. Rebuild WebAssembly after editing the profile.
 
 ## Credits
 
 - [Dhaiwat Pandya](https://github.com/Dhaiwat10) created [cricket07-browser](https://github.com/Dhaiwat10/cricket07-browser), the MIT-licensed foundation for the translator, runtime, Windows host layer, renderer, loader and netplay server.
 - **Manvindar Singh** adapted the game profile, F1 host functions, unwinding, input, cursor, audio, graphics, LAN bridge, launcher, driving aids and texture tools.
 - **Image Space Incorporated and Electronic Arts** created and published the original game. The browser port emulates Bink calls with short intros and looping menu backdrops. Full movie playback is unavailable.
-- The toolchain includes [Ghidra](https://ghidra-sre.org/), [Capstone](https://www.capstone-engine.org/), [Unicorn](https://www.unicorn-engine.org/), [Emscripten](https://emscripten.org/), Dawn via emdawnwebgpu, wgpu-native, [minimp3](https://github.com/lieff/minimp3) and [zip.js](https://github.com/gildas-lormeau/zip.js).
+- The toolchain includes [Ghidra](https://ghidra-sre.org/), [Capstone](https://www.capstone-engine.org/), [Unicorn](https://www.unicorn-engine.org/), [Emscripten](https://emscripten.org/), Dawn via emdawnwebgpu, wgpu-native, [minimp3](https://github.com/lieff/minimp3) [zip.js](https://github.com/gildas-lormeau/zip.js) and [7z-wasm 1.2.0](https://github.com/use-strict/7z-wasm) with [7-Zip](https://www.7-zip.org/).

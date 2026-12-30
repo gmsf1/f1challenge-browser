@@ -1,4 +1,4 @@
-// F1 Challenge 99-02 in the browser: reads a local game ZIP or folder, uses OPFS for writable files,
+// F1 Challenge 99-02 in the browser: reads a local game archive or folder, uses OPFS for writable files,
 // starts the recompiled build (build/recomp.js), replays its frames with WebGPU and feeds it
 // input and audio.
 //
@@ -17,6 +17,8 @@
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IOS_LAUNCH = 'rc-7z-launch';
 let gamePath = 'rcgame';
 let assets, sessionVersion;
 const WORKERS_RELAY = /^f1challenge\..+\.workers\.dev$/.test(location.hostname)
@@ -25,6 +27,7 @@ const PAGES = location.hostname.endsWith('.pages.dev');
 const PUBLIC_RELAY = PAGES ? `wss://${location.host}/relay` : WORKERS_RELAY;
 const LOCAL_DEV = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(location.hostname);
 if (LOCAL_DEV || PAGES) document.title += ' · Remastered';
+
 const MARKER = '.installed.json';   // { version } once every file is copied
 const NETPLAY_BASE = new URL(params.get('netplay') || './', location.href).href.replace(/\/?$/, '/');
 const status = (t) => { $('status').textContent = t; };
@@ -140,7 +143,7 @@ function chooseBase() {
   status('We searched this mod and your browser storage. This version needs a separate F1 Challenge 99-02 v1.0.2.6 installation.');
   $('help').classList.add('hidden');
   $('retry').href = '?choose=1';
-  $('retry').textContent = 'Choose another ZIP or folder';
+  $('retry').textContent = 'Choose another archive or folder';
   const controls = [$('pick-base'), $('search-base'), $('retry')];
   for (const el of controls) el.classList.remove('hidden');
   return new Promise((resolve, reject) => {
@@ -151,7 +154,7 @@ function chooseBase() {
       try {
         const file = await findBase([...input.files].map(f => ({ dest: f.name, get: () => f })));
         if (!file) {
-          status('That selection has no supported game engine. Choose the original v1.0.2.6 game or try another ZIP or folder.');
+          status('That selection has no supported game engine. Choose the original v1.0.2.6 game or try another archive or folder.');
           return;
         }
         status('Base game found. Preparing the mod…');
@@ -196,32 +199,66 @@ async function configureVideo(handle) {
   }
 }
 
-async function zipFiles(archive) {
+async function archiveFiles(archive) {
+  if (/\.7z$/i.test(archive.name)) {
+    status('Reading 7z…');
+    const worker = new Worker('./sevenzip.mjs', {type: 'module'});
+    try {
+      return await new Promise((resolve, reject) => {
+        let files, blob;
+        worker.onerror = worker.onmessageerror = () => reject(new Error('Could not unpack 7z. Extract it and open the game folder.'));
+        worker.onmessage = async ({data}) => {
+          try {
+            if (data.error) throw new Error(data.error);
+            if (data.entries) {
+              files = await archiveEntries(data.entries, async e => blob.slice(e.offset, e.offset + e.uncompressedSize));
+              $('progress').classList.remove('hidden');
+              $('progress').value = 0;
+              worker.postMessage('extract');
+            } else if (data.blob) {
+              blob = data.blob;
+              resolve(files);
+            } else {
+              $('progress').value = data.progress / 100;
+              status('Unpacking 7z… ' + data.progress + '%');
+            }
+          } catch (err) { reject(err); }
+        };
+        worker.postMessage(archive);
+      });
+    } finally { worker.terminate(); }
+  }
+  if (!/\.zip$/i.test(archive.name)) throw new Error('Choose a .zip or .7z file.');
+
   status('Reading ZIP…');
   await import('./zip.min.js');
   const reader = new zip.ZipReader(new zip.BlobReader(archive));
+  return archiveEntries(reader.getEntriesGenerator(), entry => entry.getData(new zip.BlobWriter(), { checkSignature: true }));
+}
+
+async function archiveEntries(entries, read) {
   const files = [];
   let total = 0;
-  for await (const entry of reader.getEntriesGenerator()) {
+  for await (const entry of entries) {
     if (entry.directory) continue;
     const dest = entry.filename.replaceAll('\\', '/');
-    if (dest.startsWith('__MACOSX/')) continue;
     if (entry.encrypted || dest.includes('\0') || dest.split('/').some(p => !p || p === '.' || p === '..' || p.includes(':')))
-      throw new Error('Choose an unencrypted game ZIP with valid relative paths.');
+      throw new Error('Choose an unencrypted game archive with valid relative paths.');
     const size = entry.uncompressedSize;
     total += size;
     if (!Number.isSafeInteger(size) || size < 0 || size > 512 * 2**20 || total > 32 * 2**30 || files.length >= 100000)
-      throw new Error('ZIP too large. Extract it and choose the game folder.');
-    files.push({ dest, size, get: () => entry.getData(new zip.BlobWriter(), { checkSignature: true }) });
+      throw new Error('Archive too large. Extract it and choose the game folder.');
+    if (dest.startsWith('__MACOSX/')) continue;
+    files.push({ dest, size, get: () => read(entry) });
   }
   const roots = files.filter(f => /(^|\/)config\.ini$/i.test(f.dest))
     .map(f => f.dest.slice(0, -'config.ini'.length))
     .filter(root => files.some(f => f.dest.startsWith(root) && /^options\//i.test(f.dest.slice(root.length))));
-  if (roots.length !== 1) throw new Error('Choose a ZIP containing one complete game, or extract it and select the game folder.');
+  if (roots.length !== 1) throw new Error('Choose an archive containing one complete game, or extract it and select the game folder.');
   const seen = new Set();
   return files.filter(f => f.dest.startsWith(roots[0])).map(f => {
     const dest = f.dest.slice(roots[0].length);
-    if (seen.has(dest) || dest === MARKER) throw new Error('Duplicate or reserved path in ZIP.');
+    if (seen.has(dest) || dest === MARKER) throw new Error('Duplicate or reserved path in archive.');
     seen.add(dest);
     return { ...f, dest };
   });
@@ -241,18 +278,27 @@ async function fetchGameManifest() {
   } catch { return null; }
 }
 
-// Home hides the HUD and mirrors. Use its first angle in the default driving slot instead.
+// Home hides the HUD and mirrors. Put the closer onboard angle in the TV cockpit slot.
 async function useOnboardView() {
   const file = await fileHandle(await gameDir(false), 'Save/default.cfg', false);
   const cfg = await (await file.getFile()).text();
+  if (cfg.includes('\uFFFD')) return;
   const onboard = cfg.match(/^LocalCam=ONBOARD001(\s*\{[^{}]*\})/m)?.[1];
   const cockpit = cfg.match(/^LocalCam=TVCOCKPIT\s*\{[^{}]*\}/m)?.[0];
-  // Only change the matching local camera preset, once per import.
-  if (!onboard?.includes('Fov=(85.500000, 62.500000)') ||
-      !cockpit?.includes('Fov=(90.500000, 62.500000)') || cfg.includes('\uFFFD')) return;
-  const w = await file.createWritable();
-  await w.write(cfg.replace(cockpit, () => 'LocalCam=TVCOCKPIT' + onboard));
-  await w.close();
+  if (!cockpit) return;
+  let replacement;
+  if (onboard?.includes('Fov=(85.500000, 62.500000)') && cockpit.includes('Fov=(90.500000, 62.500000)')) {
+    replacement = 'LocalCam=TVCOCKPIT' + onboard;
+  } else {
+    // Stock ONBOARD001 looks sideways. Only adjust the original TV camera, never custom angles.
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cockpit.replaceAll('\r', '')));
+    if (Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2, '0')).join('') !== '137c9b1894dedda8aec2561e543c377fe6e51ecceda8ad8cab75321dbbf1d479') return;
+    replacement = cockpit.replace('87.500000', '85.500000').replace('0.305000', '0.315000')
+      .replace('(-0.025760, 0.288553, 0.2950790)', '(0.025760, 0.208553, -0.6050790)')
+      .replace('(-0.068662, -0.015162, 0.001304)', '(-0.168662, 0.015162, 0.001304)')
+      .replace('Radius=(0.000000)', 'Radius=(1.000000)');
+  }
+  await writeFile(file, cfg.replace(cockpit, () => replacement));
 }
 
 // The owner's private copy of the game (cloud/upload_game.py -> R2, served by cloud/relay behind a token).
@@ -305,13 +351,13 @@ function streamAssets(list) {
       channel.postMessage({index, blob});
     } catch (err) {
       channel.postMessage({index});
-      fail(new Error(`Could not read ${item.dest}. Reopen the ZIP or folder. ${err.message}`));
+      fail(new Error(`Could not read ${item.dest}. Reopen the archive or folder. ${err.message}`));
     }
   };
   return channel;
 }
 
-async function copyIn(all, picked = false, archive = false) {
+async function copyIn(all, picked = false, archive = '') {
   const list = all.filter((e) => e.dest && !SKIP.test(e.dest));
   if (!list.some(f => /^config\.ini$/i.test(f.dest)) || !list.some(f => /^options\//i.test(f.dest))) {
     throw new Error('Choose the installed game folder containing Config.ini and Options. Install loose mod files into a game copy first.');
@@ -323,8 +369,11 @@ async function copyIn(all, picked = false, archive = false) {
   const total = list.reduce((s, e) => s + e.size, 0);
   const {quota, usage} = await navigator.storage.estimate();
   const persistent = !archive && await navigator.storage.persist?.();
+  // A solid 7z keeps the entire unpacked blob alive through the streaming callbacks.
+  // On iOS finish copying to temporary storage before starting WebAssembly.
+  const stage7z = IOS && archive === '7z';
   // Private windows can report more space than they actually allow.
-  let stream = archive || (picked && (total > quota - usage || (!persistent && total > 2**31)));
+  let stream = !!archive || (picked && (total > quota - usage || (!persistent && total > 2**31)));
   // A failed full import can leave an incomplete copy using up the private window's quota.
   if (stream) {
     try { await (await root.getDirectoryHandle('rcgame')).getFileHandle(MARKER); }
@@ -343,12 +392,12 @@ async function copyIn(all, picked = false, archive = false) {
     gamePath = stream ? 'rcstream' : 'rcgame';
     await removeImport(gamePath);
     const dir = await gameDir(true);
-    assets = stream ? streamAssets(list) : null;
+    assets = stream && !stage7z ? streamAssets(list) : null;
     $('progress').classList.remove('hidden');
     let done = 0;
     try {
       for (const [i, e] of list.entries()) {
-        const lazy = stream && e.size > 128 * 1024 && /\.(mas|bik|wav|bmp|tga|mp3|dds)$/i.test(e.dest);
+        const lazy = assets && e.size > 128 * 1024 && /\.(mas|bik|wav|bmp|tga|mp3|dds)$/i.test(e.dest);
         const handle = await fileHandle(dir, e.dest, true);
         await writeFile(handle, lazy ? `rc-asset:${assets.name}:${i}:${e.size}` : await e.get());
         done += e.size;
@@ -357,11 +406,15 @@ async function copyIn(all, picked = false, archive = false) {
       }
       if (base) await writeFile(await dir.getFileHandle('rc-base.exe', { create: true }), base);
       const version = await sigOf(list);
+      if (!stream || stage7z) await writeMarker(version);
       if (stream) sessionVersion = version;
-      else await writeMarker(version);
       $('progress').classList.add('hidden');
       return;
     } catch (err) {
+      if (stage7z) {
+        await removeImport(gamePath);
+        if (err.name === 'QuotaExceededError') throw new Error(`7z needs about ${mb(total)} MB of free browser storage. Free space or open a ZIP instead.`);
+      }
       if (!picked || stream || !['QuotaExceededError', 'NotReadableError'].includes(err.name)) throw err;
       await removeImport(gamePath);
       stream = true;
@@ -400,6 +453,64 @@ const NET_KEYS = {   // KeyboardEvent.code -> standard-gamepad bit (20: Esc key)
 let netKeyBits = 0;
 let netKeyPressed = 0;   // keys pressed since the last poll, so a tap shorter than a frame still counts
 
+// The game polls DirectInput. Mobile keyboards can commit an entire name without a single key code.
+function driverKeyboard(M) {
+  const dialog = $('name-dialog'), field = $('driver-name'), hint = $('name-hint');
+  const form = dialog.querySelector('form'), help = hint.textContent;
+  let typed = '', pending = '', held, shift, downAt = -Infinity, frames;
+  $('type-name').classList.remove('hidden');
+  $('type-name').onclick = () => {
+    hint.textContent = help;
+    field.value = typed;
+    dialog.showModal();
+    field.focus();
+    field.select();
+  };
+  $('name-cancel').onclick = () => dialog.close();
+  $('canvas').addEventListener('pointerdown', () => { typed = ''; });
+  dialog.oncancel = e => { if (pending || held) e.preventDefault(); };
+  form.onsubmit = e => {
+    e.preventDefault();
+    const name = field.value.trim().replaceAll('’', "'");
+    if (!/^[A-Za-z0-9 ._'\[\]-]+$/.test(name) || /^\.+$/.test(name)) {
+      hint.textContent = "Use A–Z, 0–9, spaces or . _ ' - [ ]";
+      return;
+    }
+    if (name === typed) return dialog.close();
+    let common = 0;
+    while (name[common] === typed[common]) common++;
+    pending = '\b'.repeat(typed.length - common) + name.slice(common);
+    typed = name;
+    hint.textContent = 'Typing in the game…';
+    for (const el of form.elements) el.disabled = true;
+  };
+  const symbols = {' ': HID.Space, '-': HID.Minus, '_': HID.Minus, '.': HID.Period, "'": HID.Quote,
+    '[': HID.BracketLeft, ']': HID.BracketRight, '\b': HID.Backspace};
+  return () => {
+    if (held) {
+      if (++frames < 2) return;
+      M._input_key_hid(held, 0);
+      if (shift) M._input_key_hid(HID.ShiftLeft, 0);
+      held = 0;
+      if (!pending) {
+        for (const el of form.elements) el.disabled = false;
+        dialog.close();
+      }
+      return;
+    }
+    // Allow DirectInput's 50 ms minimum press to expire before the next letter.
+    if (!pending || performance.now() - downAt < 75) return;
+    const ch = pending[0];
+    pending = pending.slice(1);
+    held = symbols[ch] || HID[/\d/.test(ch) ? 'Digit' + ch : 'Key' + ch.toUpperCase()];
+    shift = /[A-Z_]/.test(ch);
+    if (shift) M._input_key_hid(HID.ShiftLeft, 1);
+    M._input_key_hid(held, 1);
+    downAt = performance.now();
+    frames = 0;
+  };
+}
+
 function hookInput(M, net) {
   const canvas = $('canvas');
   if (net) {
@@ -416,7 +527,9 @@ function hookInput(M, net) {
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     return;
   }
+  const typeName = driverKeyboard(M);
   const key = (down) => (e) => {
+    if ($('name-dialog').open) return;
     const u = HID[e.code];
     if (u === undefined || e.repeat) return;
     if (!(e.metaKey && !down)) e.preventDefault();
@@ -427,7 +540,7 @@ function hookInput(M, net) {
   };
   window.addEventListener('keydown', key(true));
   window.addEventListener('keyup', key(false));
-  // Undo CSS scaling and the renderer's centred 4:3 viewport, then map each
+  // Undo CSS scaling and the renderer's centred 4:3 UI viewport, then map each
   // axis to the imported game's Direct3D mode (which may itself be widescreen).
   let lastX = null, lastY = null;
   const pixel = (pos, size, visible, game) => {
@@ -490,6 +603,7 @@ function hookInput(M, net) {
   // One frame may already be queued. Give the game a frame each to see
   // hover and press, even when a tap is shorter than a single render.
   return () => {
+    typeName();
     if (!touch) return;
     if (++touch.frames === 2) {
       touch.down = true;
@@ -590,9 +704,13 @@ async function startAudio(M) {
 function sizeCanvas(heightLimit = Infinity) {
   const canvas = $('canvas');
   const r = canvas.getBoundingClientRect();
-  const dpr = Math.min(window.devicePixelRatio || 1, 2, heightLimit / Math.min(r.height, r.width * 0.75));
-  canvas.width = Math.max(640, Math.round(r.width * dpr));
-  canvas.height = Math.max(480, Math.round(r.height * dpr));
+  const graphics = $('graphics').value;
+  heightLimit = Math.min(heightLimit, graphics === 'low' ? 480 : graphics === 'medium' ? 720 : Infinity);
+  const visibleHeight = Math.min(r.height, r.width * 0.75);
+  if (!visibleHeight) return;
+  const dpr = Math.max(480 / visibleHeight, Math.min(window.devicePixelRatio || 1, 2, heightLimit / visibleHeight));
+  canvas.width = Math.round(r.width * dpr);
+  canvas.height = Math.round(r.height * dpr);
 }
 
 // Only trim resolution when rendering repeatedly blocks the display. Ignore loading
@@ -697,6 +815,11 @@ async function lanConnect(base, room) {
 
 async function run(session, params0 = new URLSearchParams(location.search)) {
   const exe = $('game-exe').value;
+  const graphics = $('graphics').value;
+  const staged = sessionVersion && !assets;
+  if (staged) {
+    try { sessionStorage.setItem(IOS_LAUNCH, sessionVersion); } catch {}
+  }
   show('loading');
   $('pick').classList.add('hidden');
   $('pick-zip').classList.add('hidden');
@@ -722,6 +845,7 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
     document.head.appendChild(script);
   });
   const M = await createRecomp({
+    workerPoolSize: IOS ? 8 : 16,
     arguments: ['/opfs/' + gamePath],
     onAbort: () => fail(new Error(`Could not run ${exe}. Check your installed game version, mod files and available memory.`)),
     onExit: code => fail(new Error(`${exe} exited (code ${code}). Check that the installed game and mod files are complete.`)),
@@ -732,10 +856,16 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
       if (slowStart && /^\[kernel32\] ExitProcess/.test(t)) fail(new Error('Game exited during startup. Check Config.ini and the installed mod files.'));
     },
     preRun: [(m) => {
+      if (IOS && !session) m.ENV.RC_COMPACT_MEMORY = '1';
       if (params.has('mute')) m.ENV.RC_NO_AUDIO = '1';
       if (params.has('log')) m.ENV.RC_LOG = '1';
       if (params.has('trace')) m.ENV.RC_TRACE_FN = '1';   // each guest function the first time it runs
       if (params.has('d3d')) m.ENV.RC_LOG_D3D = params.get('d3d') || '1';
+      m.ENV.RC_MAXDETAIL = graphics === 'game' ? '0' : graphics;
+      if (graphics === 'low') {
+        m.ENV.RC_POST = '0';
+        m.ENV.RC_NO_AA_FILTER = '1';
+      }
       for (const [k, v] of params) if (k.startsWith('rc_')) m.ENV[k.toUpperCase()] = v;   // any RC_* debugging variable, e.g. ?rc_only_draws=1-40
       m.ENV.RC_EXE = exe;
       if (lan) { m.ENV.RC_LAN = '1'; m.ENV.RC_LAN_ID = String(lan.id); }
@@ -759,12 +889,13 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
     update();
   }
   M._rc_rtshadow(0);
-  if (LOCAL_DEV || PAGES) effectButton($('fx'), params.get('rc_realism') !== '0', M._rc_realism);
+  const effects = params.has('rc_realism') ? params.get('rc_realism') !== '0' : graphics === 'full';
+  if (LOCAL_DEV || PAGES) effectButton($('fx'), effects, M._rc_realism);
   M._rc_gpu_init(canvas.width, canvas.height);
   let budget = renderBudget(), nextHeight;
   const resize = limit => {
     sizeCanvas(limit);
-    M._rc_set_canvas_size(canvas.width, canvas.height);
+    M._rc_set_canvas_size(canvas.width, canvas.height, $('stage').matches('.mobile.track') ? 1 : 0);
   };
   new ResizeObserver(() => {
     budget = renderBudget();
@@ -780,7 +911,7 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
   // the time a frame has to simulate are counted in those (netplay.js: autoDelay), so following a 120 Hz
   // display would halve both. Solo play follows the display. A frame is due every 1/60 s, with a little
   // tolerance so a 60 Hz display's own jitter doesn't skip one.
-  let due = 0, starting = true;
+  let due = 0, starting = true, onTrack = false;
   const frame = (t) => {
     poll(M);
     if (!session || t >= due - 4) {
@@ -790,10 +921,18 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
       }
       const start = performance.now();
       if (M._rc_gpu_pump(1, t)) {
+        const track = !!M._rc_track_view?.();
+        if (track !== onTrack) {
+          onTrack = track;
+          $('stage').classList.toggle('track', track);
+        }
         inputFrame?.();
         nextHeight = budget(t, performance.now() - start, Math.min(canvas.height, canvas.width * 0.75));
         if (starting) {
           starting = false;
+          if (staged) {
+            try { sessionStorage.removeItem(IOS_LAUNCH); } catch {}
+          }
           clearTimeout(slowStart);
           slowStart = null;
           $('panel').classList.add('hidden');
@@ -833,12 +972,22 @@ async function boot() {
   }
   if (adapter.isFallbackAdapter || adapter.info?.isFallbackAdapter)
     console.warn('WebGPU: only a software (fallback) adapter is available; the game will be slow');
-  if (!navigator.storage?.getDirectory) { status('This browser has no Origin Private File System.'); return; }
+  // Some private windows expose the storage API but refuse even the root directory.
+  try { await navigator.storage.getDirectory(); }
+  catch { throw new Error('Game storage is unavailable. Open a regular browser tab and allow site storage.'); }
   let onlineReady = false;
   const goOnline = () => {
     if (!onlineReady) { setupOnline(); onlineReady = true; }
     show('online');
     ($('np-code').value ? $('np-join') : $('np-name')).focus();
+  };
+  const graphics = $('graphics');
+  try {
+    const saved = localStorage.getItem('rc-graphics');
+    if ([...graphics.options].some(o => o.value === saved)) graphics.value = saved;
+  } catch {}
+  graphics.onchange = () => {
+    try { localStorage.setItem('rc-graphics', graphics.value); } catch {}
   };
   const ready = async () => {
     const dir = await gameDir(false);
@@ -852,6 +1001,7 @@ async function boot() {
       games.push('rc-base.exe');
     }
     await configureVideo(config.handle);
+    try { await useOnboardView(); } catch (err) { console.warn('Keeping current camera settings', err); }
     const select = $('game-exe');
     select.replaceChildren(...games.map(name => new Option(name, name)));
     const requested = params.get('exe') || params.get('rc_exe') || games[Number.parseInt(params.get('gameIndex'), 10)];
@@ -859,7 +1009,7 @@ async function boot() {
     const match = games.find(name => name.toLowerCase() === preferred.toLowerCase());
     if (match) select.value = match;
     $('game-choice').classList.toggle('hidden', games.length === 1);
-    $('play-hint').textContent = assets ? 'Temporary session. Reopening your files resets these saves.' : 'Pick how you want to play.';
+    $('play-hint').textContent = sessionVersion ? 'Temporary session. Reopening your files resets these saves.' : 'Pick how you want to play.';
     show('home');
     if (params.get('join')) goOnline();   // an invite link goes straight to joining
     if (params.has('autoplay') && (match || (!requested && games.length === 1))) $('play').click();
@@ -875,7 +1025,7 @@ async function boot() {
     const room = $('lan-room').value.trim() || 'f1', url = $('lan-url').value.trim(), name = $('lan-name').value.trim();
     if (!/^wss?:\/\//.test(url)) { $('lan-msg').textContent = 'The relay address starts with ws:// or wss://.'; return; }
     try { localStorage.setItem('rc-lan-room', room); localStorage.setItem('rc-lan-url', url); localStorage.setItem('rc-lan-name', name); } catch { /* storage blocked */ }
-    if (assets) {
+    if (sessionVersion) {
       const query = new URLSearchParams({lan: url, room, playername: name});
       run(null, query).catch(fail);
       return;
@@ -889,7 +1039,10 @@ async function boot() {
     $('pick-zip').classList.add('hidden');
     $('help').classList.add('hidden');
     try {
-      if (e.target === $('archive')) await copyIn(await zipFiles(e.target.files[0]), true, true);
+      if (e.target === $('archive')) {
+        const archive = e.target.files[0];
+        await copyIn(await archiveFiles(archive), true, /\.7z$/i.test(archive.name) ? '7z' : 'zip');
+      }
       else await importFromPicker(e.target.files);
       await ready();
     } catch (err) {
@@ -926,15 +1079,37 @@ async function boot() {
       showPicker(err.message);
     }
   };
-  $('reset').onclick = (e) => { e.preventDefault(); show('loading'); showPicker('Choose your game ZIP or installed folder.'); };
-  // dev server with a game folder: load it automatically, and again whenever its files change
+  $('reset').onclick = (e) => { e.preventDefault(); show('loading'); showPicker('Choose a ZIP, 7z or installed game folder.'); };
+  // WebKit can reload the tab without delivering an error during startup.
+  let interrupted;
+  if (IOS) {
+    try {
+      interrupted = sessionStorage.getItem(IOS_LAUNCH);
+      sessionStorage.removeItem(IOS_LAUNCH);
+    } catch {}
+  }
   if (params.has('choose')) {
     const url = new URL(location.href);
     url.searchParams.delete('choose');
     history.replaceState(null, '', url);
-    showPicker('Choose your game ZIP or installed folder.');
+    showPicker('Choose a ZIP, 7z or installed game folder.');
     return;
   }
+  if (interrupted) {
+    gamePath = 'rcstream';
+    if ((await readMarker())?.version === interrupted) {
+      sessionVersion = interrupted;
+      params.delete('autoplay');
+      graphics.value = 'low';
+      try {
+        await ready();
+        $('play-hint').textContent = 'Startup was interrupted. Your 7z is ready to retry on Low.';
+      } catch (err) { showPicker(err.message); }
+      return;
+    }
+    gamePath = 'rcgame';
+  }
+  // Load the dev server's game folder automatically and again whenever its files change.
   const served = LOCAL_DEV ? await fetchGameManifest() : null;
   if (served) {
     const have = await readMarker();
@@ -943,9 +1118,8 @@ async function boot() {
       $('pick').classList.add('hidden');
       try { await copyIn(served); } catch (err) { showPicker(err.message); return; }
     }
-    try { await useOnboardView(); } catch (err) { console.warn('Keeping current camera settings', err); }
   } else if (!(await readMarker())) {
-    showPicker('Choose your game ZIP or installed folder.');
+    showPicker('Choose a ZIP, 7z or installed game folder.');
     return;
   }
   try { await ready(); }
@@ -957,7 +1131,13 @@ async function boot() {
 function setupTouchControls() {
   const mobile = matchMedia('(pointer: coarse), (max-width: 760px), (max-width: 1000px) and (max-height: 500px)');
   const pad = $('touch-pad');
+  // Safari can synthesize a double-tap zoom even after the pointer event was handled.
+  pad.addEventListener('touchend', e => e.preventDefault(), { passive: false });
+  $('stage').addEventListener('dblclick', e => {
+    if (e.target.closest('#touch-pad, #game-tools, canvas')) e.preventDefault();
+  });
   const held = new Map();
+  let restartTimer;
   const send = (button, down) => {
     button.classList.toggle('held', down);
     window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code: button.dataset.code }));
@@ -966,7 +1146,12 @@ function setupTouchControls() {
     const button = held.get(id);
     if (!button) return;
     held.delete(id);
-    if (![...held.values()].includes(button)) send(button, false);
+    if ([...held.values()].includes(button)) return;
+    if (button.classList.contains('holding')) {
+      clearTimeout(restartTimer);
+      button.classList.remove('holding');
+    }
+    if (button.classList.contains('held')) send(button, false);
   };
   const reset = () => held.forEach((_, id) => release(id));
   pad.addEventListener('pointerdown', (e) => {
@@ -975,7 +1160,17 @@ function setupTouchControls() {
     e.preventDefault();
     button.setPointerCapture(e.pointerId);
     held.set(e.pointerId, button);
-    if (!button.classList.contains('held')) send(button, true);
+    if (button.classList.contains('held') || button.classList.contains('holding')) return;
+    if (button.id !== 'restart') return send(button, true);
+    button.classList.add('holding');
+    restartTimer = setTimeout(() => {
+      button.classList.remove('holding');
+      send(button, true);
+    }, 800);
+  });
+  pad.addEventListener('pointermove', (e) => {
+    const button = held.get(e.pointerId);
+    if (button?.id === 'restart' && !button.contains(document.elementFromPoint(e.clientX, e.clientY))) release(e.pointerId);
   });
   for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     pad.addEventListener(event, (e) => release(e.pointerId));
@@ -995,8 +1190,7 @@ function setupTouchControls() {
 
 // ------------------------------------------------------------------ fullscreen
 
-// The stage (game + overlays) goes fullscreen; the canvas grows with it and the game letterboxes its 4:3
-// picture inside. Alt+Enter (Option+Enter on a Mac) toggles it, as in PC games of the time; it is caught
+// The stage goes fullscreen with its overlays. Alt+Enter (Option+Enter on a Mac) toggles it and is caught
 // before the game's own key handling so Enter doesn't also reach a menu.
 function setupFullscreen() {
   const stage = $('stage');
@@ -1025,7 +1219,7 @@ function setupFullscreen() {
   $('fs').onclick = toggle;
   const swallow = (e) => {
     if (e.code !== 'Enter' && e.code !== 'NumpadEnter') return;
-    if (!e.altKey) return;
+    if (!e.altKey || !$('panel').classList.contains('hidden')) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.type === 'keydown' && !e.repeat) toggle();

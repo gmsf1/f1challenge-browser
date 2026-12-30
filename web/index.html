@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <title>F1 Challenge 99-02</title>
 <style>
   :root {
@@ -182,14 +184,40 @@
   #kbd-show:hover { color: var(--fg); background: rgba(12, 12, 15, .92); }
   #kbd-show svg { width: 18px; height: 18px; }
 
+  #view-home .field { margin-bottom: 16px; }
+  #graphics { min-height: 44px; background: #1a1b1e; font-size: 16px; }
+  #view-home .phone-tip { display: none; }
+  @media (pointer: coarse), (max-width: 760px) {
+    #view-home .desktop-tip { display: none; }
+    #view-home .phone-tip { display: block; }
+  }
+  @media (orientation: landscape) and (max-height: 500px) {
+    #view-home { padding-block: 10px; }
+    #view-home .choice span { display: none; }
+    #view-home .brand { font-size: 34px; margin: 0 0 10px; }
+    #view-home .tagline { margin-bottom: 10px; font-size: 13px; }
+    #view-home .field { grid-template-columns: auto 1fr; align-items: center; margin-bottom: 10px; }
+    #view-home .choice { flex-direction: row; align-items: center; padding: 12px; }
+  }
+  dialog { color: var(--fg); background: #141519; border: 1px solid #38393e; border-radius: 12px;
+    width: min(92vw, 480px); padding: 24px; }
+  dialog::backdrop { background: #000b; }
+  #stage:has(#panel:not(.hidden)) #game-tools { display: none; }
+  #stage.mobile ~ .credit { display: none; }
   /* Keep the game and both thumbs inside the same fullscreen element. */
+  @media (pointer: coarse) {
+    body #panel { position: fixed; z-index: 5;
+      padding-inline: max(5vw, env(safe-area-inset-left), env(safe-area-inset-right));
+      padding-block: max(28px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-bottom));
+    }
+  }
   #stage:not(.mobile) :is(#touch-toggle, #touch-pad), #stage.mobile ~ :is(#kbd, #kbd-show),
   #stage.mobile #fstip { display: none !important; }
   body:has(#stage.mobile) { overflow: hidden; }
   body:has(#stage.mobile) main { padding: 0; min-height: 100dvh; }
   body #stage.mobile, body #stage.expanded {
     --edge: clamp(8px, 2.6vmin, 20px);
-    --pedal: clamp(60px, 19vmin, 102px);
+    --pedal: clamp(60px, 20vmin, 96px);
     --left: max(var(--edge), env(safe-area-inset-left));
     --right: max(var(--edge), env(safe-area-inset-right));
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -197,43 +225,98 @@
     display: grid; place-items: center; container-type: size;
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
   }
-  body #stage.mobile:not(:fullscreen):not(.expanded) { height: calc(100dvh - 24px); border-radius: 12px; }
   #stage.expanded { position: fixed; inset: 0; z-index: 4; }
+  #stage.mobile:has(#panel.hidden) { touch-action: manipulation; }
   #stage.mobile canvas { width: min(100cqw, calc(100cqh * 4 / 3)); height: auto; aspect-ratio: 4/3; touch-action: none; }
+  @media (orientation: landscape) {
+    body #stage.mobile.track { padding: 0; }
+    #stage.mobile.track canvas { width: 100cqw; height: 100cqh; aspect-ratio: auto; }
+  }
   #stage.mobile #game-tools {
     top: max(var(--edge), env(safe-area-inset-top)); left: var(--left); right: var(--right);
     bottom: auto; transform: none; gap: 8px;
   }
-  #stage.mobile #game-tools button { opacity: 1; pointer-events: auto; min-width: 44px; height: 44px; touch-action: manipulation; }
+  #stage.mobile #game-tools button {
+    opacity: 1; pointer-events: auto; min-width: 44px; height: 44px; touch-action: none;
+    border-radius: 24px; background: #07101966; border-color: #ffffff85; backdrop-filter: none;
+  }
+  #stage.mobile #game-tools button svg { filter: drop-shadow(0 1px 2px #000); }
+  #stage.mobile #game-tools button[aria-pressed="true"] { background: #7e201d80; border-color: #ffaaa2; }
+  #stage.mobile #game-tools #cam { width: 56px; font: 700 11px system-ui, sans-serif; }
+  #stage.mobile #cam::after { content: "CAMERA"; }
+  #game-tools #type-name, #stage.mobile:not(.track) #type-name:not(.hidden) + #cam { display: none; }
+  #stage.mobile:not(.track) #game-tools #type-name { display: grid; width: 56px; font: 700 11px system-ui, sans-serif; }
+  #name-dialog { inset: max(6px, env(safe-area-inset-top)) 0 auto; width: min(440px, 96vw); margin: 0 auto; padding: 8px; }
+  #name-dialog form { display: flex; gap: 6px; float: none; }
+  #name-dialog button { min-width: 44px; min-height: 44px; padding: 0 10px; }
+  #name-dialog .btn { font-size: 16px; }
+  #name-dialog input { flex: 1; font-size: 16px; user-select: text; -webkit-user-select: text; }
+  #name-dialog p { margin: 6px 0 0; font-size: 13px; text-align: center; }
   #stage.mobile #game-tools #fx { margin-left: auto; }
   #stage.mobile #fx.hidden + #fs { margin-left: auto; }
-  #game-tools #touch-toggle[aria-pressed="true"] { background: #a61917; border-color: #ff7067; }
+  #stage.mobile #game-tools button, #touch-pad button {
+    text-shadow: 0 1px 3px #000, 0 0 2px #000;
+    box-shadow: 0 1px 3px #0004, inset 0 0 6px #0002;
+  }
   #touch-pad {
     position: absolute; left: var(--left); right: var(--right);
     /* Keep the bottom 11% of the centred game picture clear for menu icons. */
     bottom: calc(env(safe-area-inset-bottom) + 50cqh - min(39cqh, 29.25cqw));
-    display: flex; justify-content: space-between; gap: 12px; pointer-events: none;
+    display: flex; justify-content: space-between; gap: 12px; pointer-events: none; touch-action: none;
   }
   #touch-pad > div {
     display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
-    width: min(48%, clamp(130px, 39vmin, 212px));
+    width: min(48%, calc(2 * var(--pedal) + 8px));
   }
   #touch-pad button {
     touch-action: none; pointer-events: auto; padding: 0; min-height: 44px;
-    border: 1px solid #ffffff50; background: #171b22d9; color: white;
-    font: 750 13px system-ui, sans-serif; text-transform: uppercase; letter-spacing: .04em;
+    border-radius: 24px; border: 1px solid #ffffff89; background: #07101961; color: white;
+    font: 750 12px system-ui, sans-serif; text-transform: uppercase; letter-spacing: .035em;
   }
-  #touch-pad .drive { height: var(--pedal); border-radius: 16px; }
-  #touch-pad .steer { font: 500 42px/1 system-ui, sans-serif; }
-  #touch-pad .brake { background: #8b1c20e6; border-color: #ff7067; }
-  #touch-pad .gas { background: #006447e6; border-color: #44dbae; }
-  #touch-pad button.held { background: white; color: #101216; transform: scale(.95); }
+  #touch-pad .drive { height: var(--pedal); border-radius: 50%; border: 2px solid #fffc; font-size: 14px; }
+  #touch-pad .steer { font: 600 44px/1 system-ui, sans-serif; padding-bottom: 6px; }
+  #touch-pad .brake { background: #9b1c2470; border-color: #ff9389; }
+  #touch-pad .gas { background: #00614473; border-color: #66efc2; }
+  #touch-pad #restart { font-size: 11px; }
+  #restart small { display: block; font-size: 9px; letter-spacing: .1em; }
+  #touch-pad #restart.holding { background: linear-gradient(#b12d2d, #b12d2d) left / 0% 100% no-repeat #171b2266; animation: hold .8s linear forwards; }
+  @keyframes hold { to { background-size: 100% 100%; } }
+  #touch-pad button.held { background: #fffd; color: #101216; text-shadow: none; transform: scale(.95); }
+  @container (orientation: landscape) {
+    #stage.mobile.track #touch-pad { bottom: max(6cqh, 50cqh - 32cqw, env(safe-area-inset-bottom)); }
+    #stage.mobile.track #game-tools #fx { width: 44px; padding: 0; font-size: 0; }
+    #stage.mobile.track #fx::after { content: "FX"; font-size: 13px; }
+    #stage.mobile.track #game-tools { top: max(14cqh, 50cqh - 28cqw, env(safe-area-inset-top)); }
+  }
+  @container (orientation: landscape) and (max-aspect-ratio: 11/10) {
+    #stage.mobile.track #game-tools { top: max(4px, env(safe-area-inset-top)); }
+  }
+  /* Leave the cockpit mirrors visible between the upper controls and the pedals. */
+  @container (min-aspect-ratio: 5/3) and (min-height: 345px) {
+    #stage.track #touch-pad .drive { grid-row: 4; }
+    #stage.track #touch-pad > div:first-child button:nth-child(n+3):not(.drive) { grid-column: 1; }
+    #stage.track #touch-pad > div:last-child button:nth-child(n+3):not(.drive) { grid-column: 2; }
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    #stage.mobile #game-tools button, #stage.mobile #touch-pad button:not(.held) { background-color: #141922; }
+  }
+  @container (max-height: 265px) or ((max-height: 340px) and (max-aspect-ratio: 5/4)) {
+    #touch-pad > div { gap: 4px; }
+    #touch-pad .drive { height: 46px; }
+  }
+  @container (max-height: 240px) {
+    #stage.mobile #game-tools, #stage.mobile.track #game-tools { top: max(4px, env(safe-area-inset-top)); }
+    #touch-pad { bottom: max(6cqh, env(safe-area-inset-bottom)); }
+  }
+  @container (max-width: 390px) or (max-height: 390px) {
+    #touch-pad button { font-size: 11px; }
+  }
   @container (orientation: portrait) {
     #touch-pad { bottom: calc(env(safe-area-inset-bottom) + var(--edge)); }
     #stage.mobile canvas {
-      /* Reserve both rows and the toolbar even on square foldable displays. */
+      /* Reserve the three rows and toolbar even on square foldable displays. */
       --top: calc(var(--edge) + 52px);
-      --bottom: calc(var(--edge) + 60px + var(--pedal));
+      --bottom: calc(var(--edge) + 112px + var(--pedal));
       width: min(100cqw, calc((100cqh - var(--top) - var(--bottom)) * 4 / 3));
       margin-block: var(--top) var(--bottom);
     }
@@ -241,7 +324,6 @@
   @container (max-width: 300px) {
     #stage.mobile #game-tools #fx { width: 44px; padding: 0; font-size: 0; }
     #stage.mobile #fx::after { content: "FX"; font-size: 13px; }
-    #touch-pad button { font-size: 11px; }
   }
 </style>
 
@@ -256,6 +338,11 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <path d="M8 5h8q4 0 5 6l1 6q0 4-4 2l-3-3H9l-3 3q-4 2-4-2l1-6q1-6 5-6Z"/><path d="M6 11h4m-2-2v4m7-1h.1m2.9-2h.1"/></svg>
       </button>
+      <button id="type-name" class="hidden" aria-label="Type driver name" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <rect x="1" y="5" width="22" height="14" rx="3"/><path d="M5 9h.1M9 9h.1M13 9h.1M17 9h.1M7 12h.1M11 12h.1M15 12h.1M8 15h8"/></svg>
+        NAME
+      </button>
       <button id="cam" title="Cycle the cockpit cameras (X or Insert)" aria-keyshortcuts="X Insert" aria-label="Cycle cockpit cameras">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2.5" y="7" width="13" height="10" rx="2"/><path d="M15.5 11l6-3.5v9l-6-3.5"/></svg>
@@ -266,14 +353,27 @@
           <path id="fs-icon" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
       </button>
     </div>
+    <dialog id="name-dialog" aria-label="Enter driver name">
+      <form>
+        <button type="button" aria-label="Cancel" id="name-cancel">×</button>
+        <input id="driver-name" aria-label="Driver name" placeholder="Driver name" maxlength="25" autofocus required
+               autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="words" enterkeyhint="done">
+        <button class="btn" type="submit">Type</button>
+      </form>
+      <p id="name-hint" role="status">Tap Type, then tap ✓ in the game to confirm.</p>
+    </dialog>
     <div id="touch-pad" role="group" aria-label="Driving controls">
       <div>
+        <button data-code="Digit1" aria-label="Toggle mirrors">Mirrors</button>
+        <button data-code="Digit2" aria-label="Toggle HUD">HUD</button>
         <button data-code="Escape" aria-label="Back or open menu">Menu</button>
         <button data-code="KeyP">Pause</button>
         <button data-code="ArrowLeft" class="drive steer" aria-label="Steer left">‹</button>
         <button data-code="ArrowRight" class="drive steer" aria-label="Steer right">›</button>
       </div>
       <div>
+        <button data-code="KeyE" aria-label="Speed limiter">Limiter</button>
+        <button data-code="KeyY" id="restart" aria-label="Hold to restart race"><small>Hold</small>Restart</button>
         <button data-code="KeyZ" aria-label="Shift down">Gear −</button>
         <button data-code="KeyA" aria-label="Shift up">Gear +</button>
         <button data-code="ArrowDown" class="drive brake">Brake</button>
@@ -290,8 +390,8 @@
         <a id="retry" class="hidden" href="./">Return to launcher</a>
         <progress id="progress" class="hidden" max="1" value="0"></progress>
         <div>
-          <label id="pick-zip" class="btn hidden" style="margin-top:16px">Choose game ZIP
-            <input id="archive" type="file" accept=".zip" hidden>
+          <label id="pick-zip" class="btn hidden" style="margin-top:16px">Open ZIP / 7z
+            <input id="archive" type="file" accept=".zip,.7z" hidden>
           </label>
           <label id="pick" class="btn hidden" style="margin-top:16px">Choose game folder
             <input id="folder" type="file" webkitdirectory multiple hidden>
@@ -304,7 +404,7 @@
           </label>
           <button id="bucket" class="btn secondary" type="button" style="margin-top:12px">Load from my private bucket</button>
         </div>
-        <p id="help" class="hidden small">Choose the complete game ZIP or its extracted folder. Compatible mods load automatically. Files stay on your device.</p>
+        <p id="help" class="hidden small">Choose the complete ZIP, 7z or its extracted folder. Compatible mods load automatically. Files stay on your device.</p>
       </section>
 
       <!-- home: solo or online -->
@@ -313,6 +413,14 @@
         <p class="tagline" id="play-hint">Pick how you want to play.</p>
         <label class="field hidden" id="game-choice" style="margin-bottom:16px">Game or mod
           <select id="game-exe"></select>
+        </label>
+        <label class="field">Graphics
+          <select id="graphics">
+            <option value="low">Low · up to 480p</option>
+            <option value="medium">Medium · up to 720p</option>
+            <option value="full" selected>Full · remastered effects</option>
+            <option value="game">In-game · use Display settings</option>
+          </select>
         </label>
         <div class="choices">
           <button id="play" class="choice">
@@ -328,9 +436,9 @@
             <span>The game's own Multiplayer lobby, over a virtual LAN: host or join a game with another player.</span>
           </button>
         </div>
-        <p class="small" style="margin-top:22px">Use a controller, or the keyboard: arrows to move, S to select.<br>
-          Fullscreen: <kbd>Alt</kbd> + <kbd>Enter</kbd> (<kbd>⌥</kbd> + <kbd>Enter</kbd> on Mac) or the button in the corner.</p>
-        <p class="small"><a href="#" id="reset">Use a different game folder</a></p>
+        <p class="small phone-tip">At Enter Name, tap Name to open the keyboard. Turn sideways for a wider view. Try Low or Medium for smoother play.</p>
+        <p class="small desktop-tip" style="margin-top:22px">Press <kbd>Alt</kbd> + <kbd>Enter</kbd> for fullscreen. On Mac, use <kbd>⌥</kbd> + <kbd>Enter</kbd>.</p>
+        <p class="small"><a href="#" id="reset">Open another archive or folder</a></p>
       </section>
 
       <!-- virtual LAN: the game's own multiplayer lobby, through a relay (host/winsock.c, server/lan_relay.py) -->
@@ -451,9 +559,11 @@
     <h3>Car</h3>
     <div class="row"><span class="label">TC override</span><div class="keys"><kbd>C</kbd></div></div>
     <div class="row"><span class="label">Launch control</span><div class="keys"><kbd>W</kbd></div></div>
-    <div class="row"><span class="label">RPM limiter</span><div class="keys"><kbd>E</kbd></div></div>
+    <div class="row"><span class="label">Speed limiter</span><div class="keys"><kbd>E</kbd></div></div>
     <div class="row"><span class="label">Brake bias (F / R)</span><div class="keys"><kbd>[</kbd><kbd>]</kbd></div></div>
     <h3>Camera and session</h3>
+    <div class="row"><span class="label">Mirrors</span><div class="keys"><kbd>1</kbd></div></div>
+    <div class="row"><span class="label">HUD</span><div class="keys"><kbd>2</kbd></div></div>
     <div class="row"><span class="label">Look left / right</span><div class="keys"><kbd>V</kbd><kbd>N</kbd></div></div>
     <div class="row"><span class="label">Cockpit camera</span><div class="keys"><kbd>X</kbd>, <kbd>Insert</kbd> or the camera button</div></div>
     <div class="row"><span class="label">Onboard cameras (no HUD)</span><div class="keys"><kbd>Home</kbd> or <kbd>Fn</kbd> + <kbd>←</kbd></div></div>

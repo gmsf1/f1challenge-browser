@@ -8,6 +8,9 @@
 #include <sys/mman.h>
 
 uint8_t *g_mem;
+#ifdef __EMSCRIPTEN__
+int g_compact_memory;
+#endif
 
 /* ------------------------------------------------------------------ function table */
 
@@ -370,6 +373,7 @@ void runtime_init(CPU *c) {
     g_fn_trace = getenv("RC_TRACE_FN") != NULL;
     /* +64 KiB so multi-byte accesses straddling 0xFFFFFFFF stay inside the mapping */
 #ifdef __EMSCRIPTEN__
+    g_compact_memory = getenv("RC_COMPACT_MEMORY") != NULL;
     g_mem = calloc(1, (size_t)GUEST_SPACE + 0x10000);
     if (!g_mem) { fprintf(stderr, "cannot allocate guest memory\n"); exit(1); }
 #else

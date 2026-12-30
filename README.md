@@ -25,12 +25,12 @@ You’ll need your own copy of **F1 Challenge ’99–’02** and a WebGPU brows
 
 | What you have | What to choose |
 | --- | --- |
-| A complete game or mod ZIP | Select **Choose game ZIP** and open the archive directly. |
+| A complete game or mod in a ZIP or 7z file | Select **Open ZIP / 7z** and choose one unencrypted archive. |
 | An installed game with cars, tracks or seasons | Select **Choose game folder** and open the folder containing `Config.ini`, `Options` and the game executable. |
 | Just a car, track or other add-on | Install it into a copy of the game first, then select that folder. |
 
 > [!IMPORTANT]
-> **Keep your saves safe.** A full folder import replaces the previous browser installation and its saves. ZIPs and some large folders run as temporary sessions. Their saves reset when you reopen the files. Private windows also clear their storage when the private session ends.
+> **Keep your saves safe.** A full folder import replaces the previous browser installation and its saves. ZIP and 7z archives and some large folders run as temporary sessions. Their saves reset when you reopen the files. Private windows also clear their storage when the private session ends.
 
 ## On track
 
@@ -82,7 +82,7 @@ Native Windows plug-ins and custom engine code may be unavailable. Some mod-spec
 <details>
 <summary><strong>Storage is full or the game asks for files again</strong></summary>
 
-Use the original ZIP to load large assets on demand. Keep the tab open and the archive available while playing. If storage is still tight, try a regular browser window and free some disk space. Clearing site data also removes browser saves.
+ZIP loads large assets on demand. A solid 7z archive has to unpack first. If memory is limited, use a ZIP or an extracted folder. Keep the tab open and the archive available while playing. If storage is still tight, try a regular browser window and free some disk space. Clearing site data also removes browser saves.
 
 </details>
 

@@ -42,7 +42,7 @@ static const char *WGSL_COMMON =
 "  st3: vec4<u32>,\n"
 "  st3b: vec4<u32>,\n"
 "  tfactor: vec4<f32>,\n"
-"  misc: vec4<f32>,      // x: alpha ref (0..1)\n"
+"  misc: vec4<f32>,      // x: alpha ref, yz: optional camera scale\n"
 "  mat_diffuse: vec4<f32>,\n"
 "  ambient: vec4<f32>,\n"
 "  psc: array<vec4<f32>, 8>,   // pixel shader constants c0-c7\n"
@@ -75,6 +75,7 @@ static const char *WGSL_COMMON =
 "    if (u.flags.x == 2u) { p = v.pos; }   // vertex shader output: already in clip space\n"
 "    p.x = p.x + p.w / u.vp.z;\n"
 "    p.y = p.y - p.w / u.vp.w;\n"
+"    if (u.misc.y > 0.0) { p = vec4<f32>(p.xy * u.misc.yz, p.zw); }\n"
 "    o.pos = p;\n"
 "  }\n"
 "  o.diffuse = d3dcolor(v.diffuse);\n"
@@ -171,7 +172,9 @@ static WGPUDevice g_dev;
 static WGPUQueue g_queue;
 static WGPUSurface g_surface;
 static WGPUTextureFormat g_surf_fmt;
-static int g_surf_w, g_surf_h;   /* back buffer: the largest 4:3 area that fits the window */
+static int g_surf_w, g_surf_h;
+static int g_ui_w, g_ui_h;       /* original 4:3 HUD and menu coordinates */
+static int g_fill, g_window_fill;
 static int g_win_w, g_win_h;     /* window (swap chain) size; the back buffer is centred in it */
 static WGPUTexture g_depth;
 static WGPUTextureView g_depth_view;
@@ -810,9 +813,11 @@ static void make_depth(void) {
 static void configure_surface(void) {
     g_win_w = g_window_w > 0 ? g_window_w : 1024;
     g_win_h = g_window_h > 0 ? g_window_h : 768;
-    /* the game is 4:3: render at the largest 4:3 size that fits, letterboxed (no stretching) */
-    if (g_win_w * 3 > g_win_h * 4) { g_surf_h = g_win_h; g_surf_w = g_win_h * 4 / 3; }
-    else { g_surf_w = g_win_w; g_surf_h = g_win_w * 3 / 4; }
+    g_fill = g_window_fill;
+    g_ui_w = g_win_w * 3 > g_win_h * 4 ? g_win_h * 4 / 3 : g_win_w;
+    g_ui_h = g_win_w * 3 > g_win_h * 4 ? g_win_h : g_win_w * 3 / 4;
+    g_surf_w = g_fill ? g_win_w : g_ui_w;
+    g_surf_h = g_fill ? g_win_h : g_ui_h;
     WGPUSurfaceConfiguration sc = WGPU_SURFACE_CONFIGURATION_INIT;
     sc.device = g_dev;
     sc.format = g_surf_fmt;
@@ -1258,7 +1263,7 @@ static void submit(void) {
 
 static void begin_frame(void) {
     if (g_frame_open) return;
-    if (g_window_w != g_win_w || g_window_h != g_win_h) {
+    if (g_window_w != g_win_w || g_window_h != g_win_h || g_window_fill != g_fill) {
         end_pass();
         configure_surface();
         g_tgt_color = g_tgt_depth = NULL;
@@ -1534,8 +1539,11 @@ static void exec_clear(const CmdClear *c) {
 
 static void exec_draw(const CmdDraw *c) {
     begin_frame();
+    /* Expand the main camera only. Mirrors, garage previews and 2D gauges keep their layout. */
+    int camera = !g_tgt_gs && c->u.flags[0] != 1 && !c->vp[0] && !c->vp[1] &&
+                 c->vp[2] == g_tgt_lw && c->vp[3] == g_tgt_lh;
 #ifdef __EMSCRIPTEN__
-    if (!g_tgt_gs && c->key.zen && c->u.flags[0] != 1) g_scene_draws++;
+    if (camera && c->key.zen) g_scene_draws++;
 #endif
     if (!g_pass) begin_pass(0, 0, 1.f, 0);
     uint32_t n = c->nverts, vertex_bytes = n * (uint32_t)sizeof(CVert);
@@ -1560,15 +1568,23 @@ static void exec_draw(const CmdDraw *c) {
             views[s] = gs && !gs->depth && gs->view != g_tgt_color ? gs->view : g_black.view;
         }
     }
+    Uniforms scaled;
+    const Uniforms *u = &c->u;
+    if (g_fill && camera) {
+        scaled = *u;
+        scaled.misc[1] = (float)g_ui_w / g_surf_w;
+        scaled.misc[2] = (float)g_ui_h / g_surf_h;
+        u = &scaled;
+    }
 #ifdef __EMSCRIPTEN__
     if (g_vertices) {
         memcpy(g_vertices + g_vpos, c + 1, bytes);
-        memcpy(g_uniforms + g_upos, &c->u, sizeof c->u);
+        memcpy(g_uniforms + g_upos, u, sizeof *u);
     } else
 #endif
     {
         wgpuQueueWriteBuffer(g_queue, g_vbuf, g_vpos, c + 1, bytes);
-        wgpuQueueWriteBuffer(g_queue, g_ubuf, g_upos, &c->u, sizeof c->u);
+        wgpuQueueWriteBuffer(g_queue, g_ubuf, g_upos, u, sizeof *u);
     }
 
     WGPUBindGroupEntry te[8];
@@ -1609,6 +1625,11 @@ static void exec_draw(const CmdDraw *c) {
         vx = c->vp[0] * sx; vy = c->vp[1] * sy; vw = c->vp[2] * sx; vh = c->vp[3] * sy;
         if (vx + vw > g_tgt_w) vw = g_tgt_w - vx;
         if (vy + vh > g_tgt_h) vh = g_tgt_h - vy;
+    }
+    if (g_fill && !g_tgt_gs && !camera) {
+        float sx = (float)g_ui_w / g_surf_w, sy = (float)g_ui_h / g_surf_h;
+        vx = (g_surf_w - g_ui_w) / 2 + vx * sx; vw *= sx;
+        vy = (g_surf_h - g_ui_h) / 2 + vy * sy; vh *= sy;
     }
     if (vw <= 0 || vh <= 0) return;
     float viewport[] = { vx, vy, vw, vh, c->minz, c->maxz };
@@ -1674,12 +1695,16 @@ static void exec_shadow(const CmdShadow *c) {
     float lv[3] = { L[0] * V[0] + L[1] * V[4] + L[2] * V[8], L[0] * V[1] + L[1] * V[5] + L[2] * V[9], L[0] * V[2] + L[1] * V[6] + L[2] * V[10] };
     float len = sqrtf(lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2]);
     if (len < 1e-6f) return;
-    SceneUniforms u = { c->proj[0], c->proj[5], c->proj[10], c->proj[14],
+    float proj[16];
+    memcpy(proj, c->proj, sizeof proj);
+    proj[0] *= (float)g_ui_w / g_surf_w;
+    proj[5] *= (float)g_ui_h / g_surf_h;
+    SceneUniforms u = { proj[0], proj[5], proj[10], proj[14],
                     lv[0] / len, lv[1] / len, lv[2] / len, g_rts_strength,
                     g_rts_dist, g_rts_thick, c->shadows ? g_rts_steps : 0.f, (float)c->realism,
                     V[4], V[5], V[6], c->nindices ? c->focus : 0.f };
     if (c->realism && g_motion > 0) {
-        u[28] = g_motion * camera_motion(&g_camera, V, c->proj, host_seconds(), u+16);
+        u[28] = g_motion * camera_motion(&g_camera, V, proj, host_seconds(), u+16);
         g_have_camera = 1;
     }
     u[29] = g_ao;
@@ -1938,7 +1963,10 @@ EMSCRIPTEN_KEEPALIVE int rc_gpu_pump(int allow_present, double now) {
     return presented;
 }
 
-EMSCRIPTEN_KEEPALIVE void rc_set_canvas_size(int w, int h) { g_window_w = w; g_window_h = h; }
+EMSCRIPTEN_KEEPALIVE void rc_set_canvas_size(int w, int h, int fill) {
+    g_window_w = w; g_window_h = h; g_window_fill = fill;
+}
+EMSCRIPTEN_KEEPALIVE int rc_track_view(void) { return g_last_scene; }
 EMSCRIPTEN_KEEPALIVE uint32_t rc_game_width(void) { return g_game_w; }
 EMSCRIPTEN_KEEPALIVE uint32_t rc_game_height(void) { return g_game_h; }
 

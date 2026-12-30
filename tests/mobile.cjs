@@ -8,7 +8,23 @@ const assert = require('node:assert/strict');
     const origin = process.env.TEST_ORIGIN || 'http://localhost:8014';
     const page = await browser.newPage({ isMobile: true, hasTouch: true, viewport: {width: 844, height: 390} });
     await page.goto(origin + '/?choose');
+    await page.waitForSelector('#pick-zip');
     assert(await page.locator('#touch-pad').isHidden());
+    await page.evaluate(() => show('home'));
+    assert.equal(await page.locator('#graphics').inputValue(), 'full');
+    for (const [level, height] of [['low', 480], ['medium', 720], ['full', 960], ['game', 960]]) {
+      await page.selectOption('#graphics', level);
+      assert.equal(await page.evaluate(() => {
+        const canvas = $('canvas');
+        canvas.getBoundingClientRect = () => ({width:1280, height:960});
+        sizeCanvas();
+        return canvas.height;
+      }), height);
+    }
+    await page.goto(origin + '/?choose');
+    await page.waitForSelector('#pick-zip');
+    assert.equal(await page.locator('#graphics').inputValue(), 'game');
+    await page.evaluate(() => localStorage.removeItem('rc-graphics'));
     // Exercise the actual input bridge without importing an installation.
     await page.evaluate(() => {
       window.keys = [];
@@ -32,6 +48,26 @@ const assert = require('node:assert/strict');
       return { x: x + width / 2, y: y + height / 2, id };
     };
     const gas = await point('ArrowUp', 1), left = await point('ArrowLeft', 2);
+    await page.tap('#type-name');
+    assert(await page.locator('#driver-name').evaluate(el => el === document.activeElement));
+    await page.keyboard.type('Xx 11');
+    assert.deepEqual(await page.evaluate(() => keys), []);
+    await page.tap('#name-dialog .btn');
+    const finishTyping = () => page.waitForFunction(() => { present(); return !$('name-dialog').open; });
+    await finishTyping();
+    const nameKeys = [[225,1], [27,1], [27,0], [225,0], ...[27,44,30,30].flatMap(k => [[k,1],[k,0]])];
+    assert.deepEqual(await page.evaluate(() => keys), nameKeys);
+    await page.tap('#type-name');
+    await page.fill('#driver-name', 'Xx 12');
+    await page.tap('#name-dialog .btn');
+    await finishTyping();
+    assert.deepEqual(await page.evaluate(() => keys.slice(-4)), [[42,1],[42,0],[31,1],[31,0]]);
+    await page.tap('#type-name');
+    await page.tap('#name-cancel');
+    for (let i = 0; i < 2; i++) await page.tap('[data-code="ArrowUp"]');
+    assert.deepEqual(await page.evaluate(() => keys.slice(-4)), [[82,1],[82,0],[82,1],[82,0]]);
+    assert.equal(await page.evaluate(() => visualViewport.scale), 1);
+    await page.evaluate(() => { keys.length = 0; });
     await touch('touchStart', gas);
     await touch('touchStart', gas, left);
     await touch('touchEnd', left);
@@ -73,6 +109,19 @@ const assert = require('node:assert/strict');
       await page.tap('[data-code="' + code + '"]');
     }
     assert.deepEqual(await page.evaluate(() => keys.slice(-10)), [79, 4, 29, 19, 41].flatMap(k => [[k, 1], [k, 0]]));
+    await page.evaluate(() => { keys.length = 0; });
+    for (const code of ['KeyE', 'Digit1', 'Digit2', 'KeyY']) await page.tap('[data-code="' + code + '"]');
+    const taps = [8, 30, 31].flatMap(k => [[k, 1], [k, 0]]);
+    assert.deepEqual(await page.evaluate(() => keys), taps);
+    const restart = await point('KeyY', 7);
+    await touch('touchStart', restart);
+    await touch('touchMove', { ...restart, x: restart.x - 100 });
+    await touch('touchEnd');
+    assert(await page.locator('#restart.holding').isHidden());
+    await touch('touchStart', restart);
+    await page.waitForSelector('#restart.held', { timeout: 3000 });
+    await touch('touchEnd');
+    assert.deepEqual(await page.evaluate(() => keys), [...taps, [28, 1], [28, 0]]);
     await page.tap('#fs');
     await page.waitForFunction(() => !document.fullscreenElement);
     await page.evaluate(() => { $('stage').requestFullscreen = undefined; $('stage').webkitRequestFullscreen = undefined; });
@@ -85,11 +134,14 @@ const assert = require('node:assert/strict');
     // Both the visible icon and the game's hit target must be at the same location.
     for (const [width, height, density] of [
       [360, 806, 2], [806, 360, 2], [806, 292, 2], [320, 568, 2], [568, 260, 2],
+      [852, 309, 3], [667, 248, 2],
       [393, 852, 3], [852, 393, 3], [412, 915, 2.625], [915, 412, 2.625],
       [280, 653, 3], [344, 342, 2], [600, 680, 1.5], [720, 718, 2],
       [768, 1024, 2], [1024, 768, 2], [1366, 1024, 2], [1612, 720, 1],
     ]) {
       await cdp.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: density, mobile: true});
+      const inset = width === 852 ? 59 : 0;
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', {insets: {left: inset, right: inset, bottom: inset ? 21 : 0}});
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const rect = await page.locator('#canvas').boundingBox();
       const label = width + 'x' + height + ' @' + density;
@@ -100,7 +152,8 @@ const assert = require('node:assert/strict');
         for (let x = 0.02; x < 1; x += 0.02) {
           if (document.elementFromPoint(r.x + r.width * x, r.y + r.height * .955) !== $('canvas')) return true;
         }
-        return [...document.querySelectorAll('#game-tools button, #touch-pad button')].some(b => {
+        if (!$('type-name').offsetWidth || $('cam').offsetWidth) return true;
+        return [...document.querySelectorAll('#game-tools button, #touch-pad button')].filter(b => b.offsetWidth).some(b => {
           const q = b.getBoundingClientRect();
           return q.width < 44 || q.height < 44 || q.left < 0 || q.right > innerWidth || q.top < 0 ||
             q.bottom > innerHeight || !b.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2));
@@ -117,6 +170,35 @@ const assert = require('node:assert/strict');
         assert.deepEqual([press, lift], [1, 0], label);
         assert(Math.abs(pos[0] / w - x) < .01 && Math.abs(pos[1] / h - .956) < .01, label + ' ' + pos);
       }
+      const view = await page.evaluate(() => {
+        $('stage').classList.add('track');
+        sizeCanvas();
+        const c = $('canvas'), r = c.getBoundingClientRect();
+        const controls = [...document.querySelectorAll('#game-tools button, #touch-pad button')].filter(b => b.offsetWidth);
+        if (!$('cam').offsetWidth || $('type-name').offsetWidth) throw new Error('Expected the driving toolbar');
+        const blocked = controls.filter(b => {
+          const q = b.getBoundingClientRect();
+          return q.width < 44 || q.height < 44 || q.top < 0 || q.bottom > innerHeight ||
+            !b.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2));
+        });
+        return {w:r.width, h:r.height, ratio:c.width / c.height, blocked:blocked.map(b => b.outerHTML),
+          edge:Math.min(...controls.map(b => b.getBoundingClientRect().left))};
+      });
+      assert.deepEqual(view.blocked, [], label);
+      assert(view.edge >= inset, label);
+      if (width > height) {
+        assert.equal(view.w, width, label);
+        assert.equal(view.h, height, label);
+        assert(Math.abs(view.ratio - width / height) < .005, label);
+        await page.evaluate(() => { mouse.length = 0; });
+        await page.touchscreen.tap(width / 2 + Math.min(width, height * 4/3) * .455,
+                                   height / 2 + Math.min(height, width * .75) * .456);
+        const tap = await page.evaluate(() => { for (let i=0; i<5; i++) present(); return mouse[0]; });
+        assert(tap, label + ' blocked game tap');
+        const [x,y] = tap;
+        assert(Math.abs(x / 1600 - .955) < .01 && Math.abs(y / 1200 - .956) < .01, label);
+      }
+      await page.evaluate(() => $('stage').classList.remove('track'));
     }
 
     const desktop = await browser.newPage({viewport: {width: 1280, height: 720}});
@@ -138,6 +220,6 @@ const assert = require('node:assert/strict');
     // 960 x 720 picture with 160 px bars on each side.
     await desktop.mouse.click(1060, 675);
     assert.deepEqual(await desktop.evaluate(() => mouse.slice(-3)), [[960, 720], 1, 0]);
-    console.log('Touch input, 17 viewport sizes, fullscreen, fallback and desktop mouse passed');
+    console.log('Touch input, 19 viewport sizes, landscape overlays, fullscreen, fallback and desktop mouse passed');
   } finally { await browser.close(); }
 })();

@@ -1,5 +1,5 @@
-// With Playwright installed, run against a local server started with --game ''.
-// node tests/mod_import.cjs /path/to/game.zip /path/to/installed/folder
+// With Playwright installed, run against a local server on TEST_ORIGIN.
+// node tests/mod_import.cjs /path/to/game.7z /path/to/game.zip /path/to/installed/folder
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const { statSync } = require('node:fs');
@@ -10,7 +10,7 @@ async function check(browser, source) {
     const origin = process.env.TEST_ORIGIN || 'http://localhost:8007';
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Storage.overrideQuotaForOrigin', {origin, quotaSize: 340 * 1024 * 1024});
-    await page.goto(origin + '/?mute&fps');
+    await page.goto(origin + '/?choose&mute&fps');
     await page.locator('#pick-zip').waitFor();
     const limits = await page.evaluate(() => {
       function replay(interval, cost, height = 2160, gap = 0) {
@@ -27,10 +27,14 @@ async function check(browser, source) {
       ];
     });
     assert.deepEqual(limits, [null, null, null, 1728, 1080, null, 1728]);
+    assert(await page.locator('#game-tools').isHidden());
     const input = statSync(source).isDirectory() ? '#folder' : '#archive';
     await page.locator(input).setInputFiles(source);
-    await page.locator('#play, #pick-base, #pick').filter({visible: true}).first().waitFor({timeout: 60000});
+    await page.locator('#play, #pick-base, #pick').filter({visible: true}).first().waitFor({timeout: 180000});
     assert(await page.locator('#play').isVisible(), await page.locator('#status').textContent());
+    await page.click('#go-online');
+    assert(await page.locator('#lan-room').isVisible());
+    await page.click('#view-lan .back');
     const {usage} = await page.evaluate(() => navigator.storage.estimate());
     assert(usage < 340 * 1024 * 1024);
     // An empty menu draws just the 2D backdrop. Wait for the vehicle model.
@@ -40,12 +44,12 @@ async function check(browser, source) {
     await page.locator('#play').click();
     await menu;
     assert(await page.locator('#panel').isHidden());
-    console.log(input, 'menu rendered, storage bytes', usage);
+    console.log(input === '#archive' ? source.split('.').pop() : input, 'menu rendered, storage bytes', usage);
   } finally { await page.close(); }
 }
 
 (async () => {
-  assert(process.argv.length > 2, 'Pass a complete mod ZIP or folder with a car selected');
+  assert(process.argv.length > 2, 'Pass a complete mod ZIP, 7z or folder with a car selected');
   const browser = await chromium.launch({channel: process.env.BROWSER || 'msedge'});
   try { for (const source of process.argv.slice(2)) await check(browser, source); }
   finally { await browser.close(); }

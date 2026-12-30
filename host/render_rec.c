@@ -602,12 +602,16 @@ static void rec_present_impl(Device *d) {
         if (g_last_target.color_id) send_target(&g_scene_target);
         shadow_before_2d();
     }
-#ifdef PROFILE_MAX_DETAIL
+#ifdef PROFILE_DETAIL_LEVELS
     {
-        static const struct { uint32_t addr, val; } md[] = PROFILE_MAX_DETAIL;
-        static int enabled = -1;
-        if (enabled < 0) { const char *e = getenv("RC_MAXDETAIL"); enabled = !e || strcmp(e, "0"); }
-        if (enabled) for (size_t i = 0; i < sizeof md / sizeof md[0]; i++) *(uint32_t *)HP(md[i].addr) = md[i].val;
+        static const struct { uint32_t addr, values[3]; } settings[] = PROFILE_DETAIL_LEVELS;
+        static int level = -1;
+        if (level < 0) {
+            level = profile_detail();
+            LOG("[graphics] launcher level %d (0 uses in-game settings)\n", level);
+        }
+        if (level) for (size_t i = 0; i < sizeof settings / sizeof settings[0]; i++)
+            *(uint32_t *)HP(settings[i].addr) = settings[i].values[level - 1];
     }
 #endif
 #ifdef PROFILE_GAME_SHADOWS
