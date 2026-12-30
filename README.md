@@ -63,8 +63,8 @@ You’ll need your own copy of **F1 Challenge ’99–’02** and a WebGPU brows
 The browser connects players through a WebSocket relay. Once connected, use the game’s own LAN lobby.
 
 1. Both players load the same game and mod version in separate browsers or on separate devices.
-2. Select **Play LAN Multiplayer**, enter the same room name and click **Start**. Keep the default relay on the hosted site.
-3. In **Multiplayer**, one player hosts. The other refreshes the LAN list and joins.
+2. Select **LAN multiplayer**. On the hosted site, pick a public room or enter a new name and select **Enter room**. To stay off the list, choose **Unlisted** and share the name. Anyone who knows the name can join an unlisted room.
+3. Use the arrows in the game to select **Multiplayer** and confirm with ✓. One player hosts on **LAN**. The others refresh the LAN list and join. The public directory shows connected rooms, including those still waiting for a host.
 
 Discovery and joining have been tested between Edge and Chrome. A full multiplayer race remains unverified. [Run your own relay →](docs/guide.md#virtual-lan)
 

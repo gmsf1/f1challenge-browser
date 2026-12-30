@@ -98,7 +98,7 @@ const assert = require('node:assert/strict');
     await page.waitForFunction(() => !document.querySelector('.held'));
     assert.deepEqual(await page.evaluate(() => keys.slice(-2)), [[81, 1], [81, 0]]);
     await touch('touchEnd');
-    for (const button of await page.locator('#touch-pad button, #game-tools button:visible').all()) {
+    for (const button of await page.locator('#touch-pad button:visible, #game-tools button:visible').all()) {
       const {x, y, width, height} = await button.boundingBox();
       assert(width >= 44 && height >= 44 && x >= 0 && y >= 0 && x + width <= 320 && y + height <= 568);
     }
@@ -127,6 +127,7 @@ const assert = require('node:assert/strict');
     await page.evaluate(() => { $('stage').requestFullscreen = undefined; $('stage').webkitRequestFullscreen = undefined; });
     await page.tap('#fs');
     assert(await page.locator('#stage.expanded #touch-pad').isVisible());
+    assert(await page.locator('#fullscreen-help').isVisible());
     await page.tap('#fs');
     assert.equal(await page.locator('#stage.expanded').count(), 0);
 

@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="race-192.png">
+<link rel="icon" href="race-192.png">
+<meta name="theme-color" content="#080809">
 <title>F1 Challenge 99-02</title>
 <style>
   :root {
@@ -35,7 +39,7 @@
   .hidden { display: none !important; }
 
   /* the launcher: night race. Asphalt, a faint circuit, speed streaks, a chequered flag band on top and a red/white kerb below */
-  #panel { position: absolute; inset: 0; overflow: auto; display: grid; place-items: center; padding: 44px 28px 36px;
+  #panel { position: fixed; inset: 0; z-index: 5; overflow: auto; display: flex; flex-direction: column; align-items: center; padding: 32px 5vw 18px;
     background:
       linear-gradient(112deg, transparent 0 46%, rgba(225, 6, 0, .16) 46.2% 47.4%, transparent 47.6% 100%),
       linear-gradient(112deg, transparent 0 52%, rgba(255, 255, 255, .07) 52.2% 52.7%, transparent 52.9% 100%),
@@ -47,7 +51,7 @@
   #panel::before { top: 0; height: 22px; background: repeating-conic-gradient(#f4f4f4 0 25%, #121212 0 50%) 0 0 / 22px 22px;
     box-shadow: 0 4px 14px rgba(0, 0, 0, .5); }
   #panel::after { bottom: 0; height: 14px; background: repeating-linear-gradient(90deg, #e10600 0 34px, #f4f4f4 34px 68px); }
-  .view { width: min(100%, 560px); text-align: center; animation: rise .25s ease-out; }
+  .view { margin-block: auto; width: min(100%, 560px); text-align: center; animation: rise .25s ease-out; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @media (prefers-reduced-motion: reduce) { .view { animation: none; } }
 
@@ -191,22 +195,26 @@
     #view-home .desktop-tip { display: none; }
     #view-home .phone-tip { display: block; }
   }
-  @media (orientation: landscape) and (max-height: 500px) {
-    #view-home { padding-block: 10px; }
-    #view-home .choice span { display: none; }
-    #view-home .brand { font-size: 34px; margin: 0 0 10px; }
-    #view-home .tagline { margin-bottom: 10px; font-size: 13px; }
-    #view-home .field { grid-template-columns: auto 1fr; align-items: center; margin-bottom: 10px; }
-    #view-home .choice { flex-direction: row; align-items: center; padding: 12px; }
-  }
   dialog { color: var(--fg); background: #141519; border: 1px solid #38393e; border-radius: 12px;
     width: min(92vw, 480px); padding: 24px; }
   dialog::backdrop { background: #000b; }
   #stage:has(#panel:not(.hidden)) #game-tools { display: none; }
   #stage.mobile ~ .credit { display: none; }
+  @media (max-width: 350px) {
+    #panel #view-home .brand { font-size: 6vw; }
+    #panel #view-home .field { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+    #panel #view-home .phone-tip { margin-block: 3px; }
+  }
+  .imports { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .imports .btn { min-height: 44px; }
+  .imports input { pointer-events: none; }
+  @media (max-height: 510px) {
+    #panel::before, #panel::after { display: none; }
+    #panel { padding-block: 0; }
+  }
   /* Keep the game and both thumbs inside the same fullscreen element. */
   @media (pointer: coarse) {
-    body #panel { position: fixed; z-index: 5;
+    body #panel {
       padding-inline: max(5vw, env(safe-area-inset-left), env(safe-area-inset-right));
       padding-block: max(28px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-bottom));
     }
@@ -244,8 +252,8 @@
   #stage.mobile #game-tools button[aria-pressed="true"] { background: #7e201d80; border-color: #ffaaa2; }
   #stage.mobile #game-tools #cam { width: 56px; font: 700 11px system-ui, sans-serif; }
   #stage.mobile #cam::after { content: "CAMERA"; }
-  #game-tools #type-name, #stage.mobile:not(.track) #type-name:not(.hidden) + #cam { display: none; }
-  #stage.mobile:not(.track) #game-tools #type-name { display: grid; width: 56px; font: 700 11px system-ui, sans-serif; }
+  #game-tools #type-name, #stage.mobile:not(.track,.editing) #type-name:not(.hidden) + #cam { display: none; }
+  #stage.mobile:not(.track,.editing) #game-tools #type-name { display: grid; width: 56px; font: 700 11px system-ui, sans-serif; }
   #name-dialog { inset: max(6px, env(safe-area-inset-top)) 0 auto; width: min(440px, 96vw); margin: 0 auto; padding: 8px; }
   #name-dialog form { display: flex; gap: 6px; float: none; }
   #name-dialog button { min-width: 44px; min-height: 44px; padding: 0 10px; }
@@ -283,19 +291,19 @@
   @keyframes hold { to { background-size: 100% 100%; } }
   #touch-pad button.held { background: #fffd; color: #101216; text-shadow: none; transform: scale(.95); }
   @container (orientation: landscape) {
-    #stage.mobile.track #touch-pad { bottom: max(6cqh, 50cqh - 32cqw, env(safe-area-inset-bottom)); }
-    #stage.mobile.track #game-tools #fx { width: 44px; padding: 0; font-size: 0; }
-    #stage.mobile.track #fx::after { content: "FX"; font-size: 13px; }
-    #stage.mobile.track #game-tools { top: max(14cqh, 50cqh - 28cqw, env(safe-area-inset-top)); }
+    #stage.mobile:is(.track, .editing) #touch-pad { bottom: max(6cqh, 50cqh - 32cqw, env(safe-area-inset-bottom)); }
+    #stage.mobile:is(.track, .editing) #game-tools #fx { width: 44px; padding: 0; font-size: 0; }
+    #stage.mobile:is(.track, .editing) #fx::after { content: "FX"; font-size: 13px; }
+    #stage.mobile:is(.track, .editing) #game-tools { top: max(14cqh, 50cqh - 28cqw, env(safe-area-inset-top)); }
   }
   @container (orientation: landscape) and (max-aspect-ratio: 11/10) {
-    #stage.mobile.track #game-tools { top: max(4px, env(safe-area-inset-top)); }
+    #stage.mobile:is(.track, .editing) #game-tools { top: max(4px, env(safe-area-inset-top)); }
   }
   /* Leave the cockpit mirrors visible between the upper controls and the pedals. */
   @container (min-aspect-ratio: 5/3) and (min-height: 345px) {
-    #stage.track #touch-pad .drive { grid-row: 4; }
-    #stage.track #touch-pad > div:first-child button:nth-child(n+3):not(.drive) { grid-column: 1; }
-    #stage.track #touch-pad > div:last-child button:nth-child(n+3):not(.drive) { grid-column: 2; }
+    #stage:is(.track, .editing) #touch-pad .drive { grid-row: 4; }
+    #stage:is(.track, .editing) #touch-pad:not(.analog) > div:first-child button:nth-child(n+3):not(.drive) { grid-column: 1; }
+    #stage:is(.track, .editing) #touch-pad > div:last-child button:nth-child(n+3):not(.drive) { grid-column: 2; }
   }
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
     #stage.mobile #game-tools button, #stage.mobile #touch-pad button:not(.held) { background-color: #141922; }
@@ -305,7 +313,7 @@
     #touch-pad .drive { height: 46px; }
   }
   @container (max-height: 240px) {
-    #stage.mobile #game-tools, #stage.mobile.track #game-tools { top: max(4px, env(safe-area-inset-top)); }
+    #stage.mobile #game-tools, #stage.mobile:is(.track, .editing) #game-tools { top: max(4px, env(safe-area-inset-top)); }
     #touch-pad { bottom: max(6cqh, env(safe-area-inset-bottom)); }
   }
   @container (max-width: 390px) or (max-height: 390px) {
@@ -321,9 +329,201 @@
       margin-block: var(--top) var(--bottom);
     }
   }
-  @container (max-width: 300px) {
+  #stage:not(.mobile) #edit-controls, #touch-pad:not(.analog) #stick,
+  #touch-pad.analog .steer { display: none; }
+  @container (max-width: 420px) {
+    #stage.mobile #game-tools { gap: 4px; }
     #stage.mobile #game-tools #fx { width: 44px; padding: 0; font-size: 0; }
     #stage.mobile #fx::after { content: "FX"; font-size: 13px; }
+  }
+  #touch-pad.analog > div { align-content: end; }
+  #touch-pad #stick {
+    grid-column: 1 / -1; justify-self: center; position: relative; border-radius: 50%;
+    width: min(100%, clamp(60px, 79cqh - 162px, 148px)); aspect-ratio: 1;
+    background: radial-gradient(circle, #07101926 51%, #07101978 52% 66%, #ffffff42 67%, #07101980 69%);
+    border: 1px solid #ffffff70;
+  }
+  @container (max-height: 265px) or ((max-height: 340px) and (max-aspect-ratio: 5/4)) {
+    #touch-pad #stick { width: 46px; }
+  }
+  #stick::before, #stick::after {
+    position: absolute; top: 50%; translate: 0 -50%; font: bold 23px/1 system-ui;
+  }
+  #stick::before { content: "‹"; left: 4%; }
+  #stick::after { content: "›"; right: 4%; }
+  #stick span {
+    display: block; margin: auto; width: 44%; aspect-ratio: 1; border-radius: 50%;
+    background: linear-gradient(#ffffff57, #0c111acc); border: 2px solid #fffb;
+    box-shadow: 0 2px 6px #0007; pointer-events: none;
+  }
+  #stick:active span { background-color: #fff8; }
+  #stage.editing canvas, #stage.editing #game-tools button:not(#cam) { pointer-events: none; }
+  #stage.editing #game-tools button:not(#cam) { opacity: .35; }
+  #stage.editing #game-tools #type-name { display: none; }
+  #stage.editing #game-tools #cam { display: grid; }
+  #stage.editing :is(#touch-pad button, #cam) { cursor: grab; }
+  #stage.editing .selected { outline: 3px solid #ffd15a; outline-offset: 2px; z-index: 3; }
+  #control-bounds { position: absolute; pointer-events: none; inset: max(4px, env(safe-area-inset-top)) var(--right) max(4px, env(safe-area-inset-bottom)) var(--left); }
+  #layout-editor {
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 10px); overflow-y: auto;
+    position: absolute; z-index: 6; top: max(5px, env(safe-area-inset-top));
+    width: min(480px, 100% - var(--left) - var(--right)); left: var(--left); right: var(--right);
+    margin: auto; border-radius: 14px; padding: 5px 9px; background: #111923f5;
+    border: 1px solid #ffffff45; box-shadow: 0 4px 24px #0006; font: 600 13px system-ui;
+    touch-action: manipulation; color: white;
+  }
+  #layout-editor.lower { top: auto; bottom: max(5px, env(safe-area-inset-bottom)); }
+  #layout-editor.moving { visibility: hidden; }
+  #layout-editor div { display: flex; align-items: center; gap: 5px; }
+  #layout-editor button, #layout-editor select {
+    background: #ffffff12; color: inherit; border: 0; border-radius: 9px;
+    padding: 0 10px; font: inherit; height: 44px; touch-action: manipulation;
+  }
+  #layout-editor select { flex: 1; width: 0; font-size: 16px; }
+  #layout-editor option { background: #111923; }
+  #layout-editor #layout-save { background: #ffd15a; color: #14171c; }
+  #layout-editor #layout-flip { min-width: 44px; font-size: 19px; }
+  #layout-editor #stick-settings { margin-top: 4px; }
+  @container (max-height: 330px) and (min-width: 510px) {
+    #layout-editor { width: min(640px, 100% - var(--left) - var(--right)); }
+    #layout-editor:has(#stick-settings:not(.hidden)) div:nth-of-type(n+2) { display: inline-flex; width: 49%; }
+    #layout-editor label { font-size: 12px; }
+  }
+  #layout-editor label { flex: 1; min-width: 0; margin: 0 6px; }
+  #layout-editor output { float: right; color: #ffd15a; font-variant-numeric: tabular-nums; }
+  #layout-editor input { touch-action: none; display: block; width: 100%; padding: 0; height: 32px; accent-color: #ffd15a; margin: 0; }
+  #layout-label { margin: 7px 6px; font-weight: 500; color: #d6e1ec; }
+  @container (max-width: 370px) {
+    #layout-editor { padding-inline: 4px; font-size: 12px; }
+    #layout-editor button, #layout-editor select { padding-inline: 4px; }
+    #layout-editor div { gap: 2px; }
+  }
+  #stage.preview { background: radial-gradient(ellipse at center, #2a3546, #080b10 80%); }
+  #stage.preview canvas { visibility: hidden; }
+  #game-actions { display: flex; flex-wrap: wrap; align-items: center; }
+  #customize { padding: 10px 15px; min-height: 44px; background: #1b2028; color: white; font: 650 14px system-ui;
+    border: 1px solid #ffffff52; border-radius: 10px; }
+  #fullscreen-help { position: absolute; top: 50%; left: 50%; translate: -50% -50%; background: #101319f5;
+    padding: 14px 18px; z-index: 7; width: min(370px, 86%); border: 1px solid #ffffff50; border-radius: 12px;
+    color: white; font: 600 14px/1.5 system-ui; text-align: center; pointer-events: none; }
+  #clear-game { background: none; border: 0; color: #c9cdd6; padding: 12px 4px; text-decoration: underline; font-size: 13px; }
+  #panel:has(#view-lan:not(.hidden), #view-online:not(.hidden), #view-lobby:not(.hidden)) #game-actions,
+  #panel:has(#view-loading:not(.hidden) #pick.hidden):has(#retry.hidden) #game-actions { display: none; }
+  #public-rooms { display: grid; gap: 5px; overflow-y: auto; }
+  #public-rooms button, #refresh-rooms { background: #24272c; color: white; border: 1px solid #ffffff38;
+    padding: 9px 12px; border-radius: 9px; min-height: 44px; text-align: left; font-size: 14px; }
+  #public-rooms button:disabled { opacity: .65; }
+  #room-list h3 { margin: 0; font-size: 16px; }
+  #room-list .row { justify-content: space-between; margin-bottom: 6px; }
+  #netstatus.lan { z-index: 2; top: max(3px, env(safe-area-inset-top)); left: 50%; right: auto; transform: translateX(-50%);
+    max-width: 67%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 8px; }
+  #stage:is(.track,.editing) #netstatus.lan:not(.bad) { display: none; }
+  @container (max-width: 920px) {
+    #stage.mobile #netstatus.lan { top: calc(max(var(--edge), env(safe-area-inset-top)) + 46px); }
+  }
+  /* Keep the primary actions in the visible area when browser bars or split view shorten the page. */
+  #panel { height: 100dvh; overflow-x: hidden; overscroll-behavior: contain; }
+  #panel > * { flex-shrink: 0; }
+  #panel .view { min-width: 0; }
+  #view-lan .field { grid-template-columns: minmax(0, 1fr); }
+  #view-lan .field select { text-overflow: ellipsis; overflow: hidden; }
+  #view-lan .stack > * { min-width: 0; }
+  #panel .field, #panel .stack, #panel .field > * { min-width: 0; max-width: 100%; }
+  #panel .field input, #panel select { font-size: 16px; min-height: 44px; width: 100%; }
+  #game-actions { margin: 0 0 clamp(6px, 1.6dvh, 20px); gap: 2px 12px; }
+  #view-lan { width: min(100%, 540px); padding: clamp(12px, 2.2vmin, 24px); }
+  #view-lan .stack { gap: clamp(7px, 1.5dvh, 14px); }
+  #view-lan details, #view-lan .back { margin: 0; }
+  #view-lan summary { padding-block: 6px; }
+  #lan-msg:empty { display: none; }
+  #public-rooms { max-height: clamp(88px, 20dvh, 190px); font-size: 13px; }
+  @media (max-width: 760px) {
+    #panel #game-actions { width: min(100%, 510px); margin-inline: auto; }
+    #view-home .choice { padding: 14px; gap: 6px; }
+    #view-home .choice b { font-size: 16px; }
+    #view-home .brand { margin-bottom: 16px; }
+    #view-home .field { margin-bottom: 10px; }
+    #panel .view { padding-block: clamp(12px, 2.3dvh, 22px); }
+    .imports .btn { min-height: 48px; padding-inline: 8px; }
+    #panel .imports { gap: 7px; margin: 14px 0 10px; }
+    #panel .choice { flex-direction: row; align-items: center; min-height: 48px; }
+    #panel .choice span { display: none; }
+    #panel .choices { gap: 8px; }
+  }
+  @media (max-width: 480px) {
+    #panel .brand { font-size: min(15vw, 8.4dvh); margin-block: 12px; }
+    #panel #customize, #panel #clear-game { padding: 9px 8px; font-size: 12px; min-height: 44px; }
+    #panel #game-actions { gap: 2px; justify-content: space-between; }
+    #panel .imports .btn { gap: 6px; padding-inline: 8px; min-height: 44px; font-size: 13px; }
+  }
+  @media (max-width: 350px) {
+    #panel #customize, #panel #clear-game { width: 100%; }
+    #panel .imports .btn { font-size: 12px; }
+    #view-home .phone-tip { font-size: 12px; }
+  }
+  @media (max-height: 720px) {
+    #panel .view { padding-block: 12px; }
+    #panel .brand { font-size: clamp(36px, min(12vw, 9dvh), 82px); margin-block: 10px; }
+    #panel .choice { gap: 8px; padding: 10px 12px; flex-direction: row; align-items: center; min-height: 46px; }
+    #panel .choice span { display: none; }
+    #panel .tagline { margin-bottom: 10px; font-size: 13px; }
+    #panel .brand span { display: inline; }
+    #panel .brand { white-space: normal; }
+    #view-lan .field { gap: 2px; }
+    #panel:has(#view-lan:not(.hidden)) header { display: none; }
+    #view-lan .stack { gap: 6px; }
+    #view-lan h2 { font-size: 19px; }
+    #view-lan .small { line-height: 1.3; }
+    #panel #game-actions { margin-bottom: 5px; }
+  }
+  @media (max-height: 510px) {
+    body #panel { padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); }
+    #panel .view { padding-block: 6px; }
+    #panel .brand { margin: 5px 0; font-size: clamp(28px, min(9vw, 11dvh), 50px); }
+    #panel .imports { margin-block: 8px; }
+    #panel .imports .btn { min-height: 44px; padding-inline: 12px; flex-grow: 0; }
+    #panel #status { font-size: 14px; }
+    #panel .small, #panel .tagline { font-size: 12px; margin-block: 4px; }
+    #panel .choices { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+    #panel .choice { padding: 6px 9px; }
+    #panel .choice b { font-size: 14px; }
+    #panel .choice { min-width: 0; }
+    #panel .choices { margin-bottom: 1px; }
+    #panel #view-home .field { margin-bottom: 6px; grid-template-columns: auto minmax(0,1fr); align-items: center; }
+    #panel #view-home .phone-tip { display: none; }
+    #panel #view-home .desktop-tip { display: none; }
+    #view-lan { padding: 10px; }
+    #panel #game-actions { margin-bottom: 4px; }
+  }
+  @media (max-height: 510px) and (min-width: 530px) {
+    #panel #view-lan { width: min(100%, 900px); margin-inline: auto; padding: 8px 12px; }
+    #view-lan .stack { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 16px; align-items: start; }
+    #view-lan .stack > div:first-child { grid-row: 1; grid-column: 1; }
+    #view-lan #room-list { grid-row: 2 / span 2; grid-column: 1; }
+    #view-lan .stack > label, #lan-start, #lan-msg { grid-column: 2; }
+    #view-lan details { grid-column: 1; grid-row: 4; }
+    #view-lan .back { position: absolute; right: 0; top: 0; padding: 6px 14px; }
+    #view-lan { position: relative; }
+    #view-lan .stack { margin-top: 26px; }
+    #view-lan .field { grid-template-columns: 82px minmax(0,1fr); align-items: center; }
+  }
+  @media (max-width: 529px) and (max-height: 510px) {
+    #view-lan .field { grid-template-columns: 90px minmax(0,1fr); align-items: center; }
+    #view-lan .stack > div:first-child p { display: none; }
+    #view-lan .back { margin-bottom: 0; }
+    #view-lan .stack { gap: 4px; }
+    #view-lan details { order: 1; }
+    #view-lan .stack > div:first-child { display: none; }
+  }
+  @media (max-height: 300px) {
+    #panel .brand { font-size: 26px; }
+    #view-loading #help, #view-home .tagline { display: none; }
+    #panel #game-actions { margin-block: 0 4px; }
+    #view-lan .stack { margin-top: 19px; }
+    #view-lan .stack > div:first-child p { display: none; }
+    #panel #view-home .brand { margin-block: 1px; }
+    #panel .view { padding-block: 0; }
+    #view-lan .back { padding: 0 12px; }
   }
 </style>
 
@@ -337,6 +537,10 @@
       <button id="touch-toggle" aria-label="Touch controls" aria-controls="touch-pad" aria-pressed="true" title="Show or hide touch controls">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <path d="M8 5h8q4 0 5 6l1 6q0 4-4 2l-3-3H9l-3 3q-4 2-4-2l1-6q1-6 5-6Z"/><path d="M6 11h4m-2-2v4m7-1h.1m2.9-2h.1"/></svg>
+      </button>
+      <button id="edit-controls" title="Edit driving controls" aria-label="Edit driving controls" aria-controls="layout-editor">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <path d="M3 6h3m5 0h10M3 12h10m5 0h3M3 18h5m5 0h8"/><circle cx="8.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="10.5" cy="18" r="2.5"/></svg>
       </button>
       <button id="type-name" class="hidden" aria-label="Type driver name" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
@@ -362,6 +566,36 @@
       </form>
       <p id="name-hint" role="status">Tap Type, then tap ✓ in the game to confirm.</p>
     </dialog>
+    <div id="control-bounds"></div>
+    <section id="layout-editor" class="hidden" aria-label="Driving controls layout">
+      <div>
+        <select id="steering-mode" aria-label="Steering">
+          <option value="arrows">Arrows</option>
+          <option value="stick">Stick</option>
+        </select>
+        <button id="layout-flip" aria-label="Move editor to opposite edge">⇅</button>
+        <button id="layout-reset">Reset</button>
+        <button id="layout-cancel">Cancel</button>
+        <button id="layout-save">Save</button>
+      </div>
+      <p id="layout-label" role="status"></p>
+      <div>
+        <label>Size <output id="size-value" for="control-size"></output>
+          <input type="range" id="control-size" min="65" max="180" step="5">
+        </label>
+        <label>Opacity <output id="opacity-value" for="control-opacity"></output>
+          <input type="range" id="control-opacity" min="15" max="100" step="5">
+        </label>
+      </div>
+      <div id="stick-settings" class="hidden">
+        <label>Sensitivity <output id="sensitivity-value" for="sensitivity"></output>
+          <input type="range" id="sensitivity" min="35" max="150" step="5">
+        </label>
+        <label>Travel <output id="travel-value" for="travel"></output>
+          <input type="range" id="travel" min="30" max="180" step="5">
+        </label>
+      </div>
+    </section>
     <div id="touch-pad" role="group" aria-label="Driving controls">
       <div>
         <button data-code="Digit1" aria-label="Toggle mirrors">Mirrors</button>
@@ -370,6 +604,7 @@
         <button data-code="KeyP">Pause</button>
         <button data-code="ArrowLeft" class="drive steer" aria-label="Steer left">‹</button>
         <button data-code="ArrowRight" class="drive steer" aria-label="Steer right">›</button>
+        <button id="stick" aria-label="Steering stick"><span></span></button>
       </div>
       <div>
         <button data-code="KeyE" aria-label="Speed limiter">Limiter</button>
@@ -380,6 +615,7 @@
         <button data-code="ArrowUp" class="drive gas" aria-label="Accelerate">Gas</button>
       </div>
     </div>
+    <div id="fullscreen-help" class="hidden" role="status"></div>
     <div id="fstip" class="hidden">Press <kbd>Alt</kbd> + <kbd>Enter</kbd> for fullscreen</div>
     <div id="panel">
 
@@ -389,22 +625,22 @@
         <p id="status" role="status">Checking your browser…</p>
         <a id="retry" class="hidden" href="./">Return to launcher</a>
         <progress id="progress" class="hidden" max="1" value="0"></progress>
-        <div>
-          <label id="pick-zip" class="btn hidden" style="margin-top:16px">Open ZIP / 7z
+        <div class="imports">
+          <label id="pick-zip" class="btn hidden">Open ZIP / 7z
             <input id="archive" type="file" accept=".zip,.7z" hidden>
           </label>
-          <label id="pick" class="btn hidden" style="margin-top:16px">Choose game folder
+          <label id="pick" class="btn hidden">Open folder
             <input id="folder" type="file" webkitdirectory multiple hidden>
           </label>
-          <label id="pick-base" class="btn hidden" style="margin-top:16px">Choose base game .exe
+          <label id="pick-base" class="btn hidden">Choose base game .exe
             <input id="base-exe" type="file" hidden>
           </label>
-          <label id="search-base" class="btn secondary hidden" style="margin-top:16px">Choose separate base folder
+          <label id="search-base" class="btn secondary hidden">Choose separate base folder
             <input id="base-folder" type="file" webkitdirectory multiple hidden>
           </label>
           <button id="bucket" class="btn secondary" type="button" style="margin-top:12px">Load from my private bucket</button>
         </div>
-        <p id="help" class="hidden small">Choose the complete ZIP, 7z or its extracted folder. Compatible mods load automatically. Files stay on your device.</p>
+        <p id="help" class="hidden small">Your game files stay on this device.</p>
       </section>
 
       <!-- home: solo or online -->
@@ -432,7 +668,7 @@
           <button id="go-online" class="choice">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="8" cy="8" r="3"/><circle cx="16" cy="8" r="3"/><path d="M2.5 19c.7-3 2.9-5 5.5-5s4.8 2 5.5 5"/><path d="M13.5 14.6c.8-.4 1.6-.6 2.5-.6 2.6 0 4.8 2 5.5 5"/></svg>
-            <b>Play LAN Multiplayer</b>
+            <b>LAN multiplayer</b>
             <span>The game's own Multiplayer lobby, over a virtual LAN: host or join a game with another player.</span>
           </button>
         </div>
@@ -446,20 +682,32 @@
         <button class="back" data-go="home">← Back</button>
         <div class="stack">
           <div>
-            <h2 style="margin:0;font-size:24px">LAN Multiplayer</h2>
-            <p class="small" style="margin:4px 0 0">Both players enter the same room name, then use Multiplayer in the game's menu: one hosts, the other refreshes the LAN list and joins.</p>
+            <h2 style="margin:0">LAN Multiplayer</h2>
+            <p class="small" style="margin:4px 0 0">In the game, use the arrows to select Multiplayer, then ✓. Host on LAN or refresh to join.</p>
           </div>
+          <div id="room-list" class="hidden">
+            <div class="row"><h3>Public rooms</h3><button id="refresh-rooms" type="button">Refresh</button></div>
+            <div id="public-rooms" aria-live="polite"></div>
+          </div>
+          <label id="room-visibility" class="field hidden">Visibility
+            <select id="lan-public">
+              <option value="public">Public · everyone</option>
+              <option value="unlisted">Unlisted · by name</option>
+            </select>
+          </label>
           <label class="field">Room name
             <input id="lan-room" placeholder="f1" maxlength="24" autocomplete="off" spellcheck="false">
           </label>
-          <label class="field">Player name <span class="small">(optional; shown in the game's lobby)</span>
-            <input id="lan-name" placeholder="GMS" maxlength="20" autocomplete="off" spellcheck="false">
+          <label class="field">Player name
+            <input id="lan-name" placeholder="Optional" maxlength="20" autocomplete="off" spellcheck="false">
           </label>
+          <details><summary>Relay settings</summary>
           <label class="field">Relay address
             <input id="lan-url" placeholder="ws://localhost:8765" autocomplete="off" spellcheck="false">
           </label>
-          <button id="lan-start" class="btn" type="button">Start</button>
           <p class="small">The relay address is filled in for you on the hosted demo. To run your own: <kbd>uv run --with websockets python server/lan_relay.py</kbd>. Two players on one computer: use two different browsers.</p>
+          </details>
+          <button id="lan-start" class="btn" type="button">Enter room</button>
           <p id="lan-msg" class="msg"></p>
         </div>
       </section>
@@ -539,6 +787,10 @@
         </div>
       </section>
 
+      <div id="game-actions">
+        <button id="customize" type="button">Customize touch controls</button>
+        <button id="clear-game" type="button">Delete cached game files</button>
+      </div>
     </div>
   </div>
   <aside id="kbd" aria-label="Keyboard controls">
@@ -587,6 +839,7 @@
   </button>
 </main>
 <script src="netplay.js"></script>
+<script src="touch.js"></script>
 <script src="loader.js"></script>
 </body>
 </html>

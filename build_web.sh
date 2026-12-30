@@ -36,8 +36,15 @@ HOST_WEB=$(ls "$B"/host/*.o)
 emcc $CFLAGS -c web/node_stubs.c -o "$B/node_stubs.o"
 HOST_NODE="$(ls "$B"/host/*.o | grep -v '/main.o$' | grep -v '/render_wgpu.o$') $B/node_stubs.o"
 
+# F1 only. Wrap the two cross-object calls to the game's control sampler.
+STEERING=
+if [ "${PROFILE##*/}" = profile.f1c.h ]; then
+    emcc $CFLAGS $PFLAG -Iruntime -Ihost -c web/touch_steering.c -o "$B/steering.o"
+    STEERING="-Wl,--wrap=f_00454da0 $B/steering.o"
+fi
+
 # Browser build: page thread renders (WebGPU), game files from OPFS, modular loader for loader.js
-emcc -pthread ${LINKOPT:-$OPT} --profiling-funcs -o "$B/www/recomp.js" "$B"/runtime.o "$B"/interp.o $HOST_WEB "$B"/obj/*.o \
+emcc -pthread ${LINKOPT:-$OPT} --profiling-funcs -o "$B/www/recomp.js" "$B"/runtime.o "$B"/interp.o $HOST_WEB $STEERING "$B"/obj/*.o \
     --use-port=emdawnwebgpu -sWASMFS -sPROXY_TO_PTHREAD "-sPTHREAD_POOL_SIZE=Module['workerPoolSize']||16" -sALLOW_MEMORY_GROWTH \
     -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=32MB -sENVIRONMENT=web,worker \
     --post-js web/stream-assets.js -sMODULARIZE -sEXPORT_NAME=createRecomp -sEXPORTED_RUNTIME_METHODS=ENV,wasmMemory -sEXIT_RUNTIME=0 $EXTRA_LINK

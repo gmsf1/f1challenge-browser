@@ -11,7 +11,7 @@ export default defineConfig({
     },
     env: {
       ROOM: bindings.durableObject({ worker: "f1challenge-relay", exportName: "Room" }),
-      GAME: bindings.r2({ name: "f1challenge-game" }),
+      ...(process.env.GAME_BUCKET ? { GAME: bindings.r2({ name: process.env.GAME_BUCKET }) } : {}),
     },
   },
 });
