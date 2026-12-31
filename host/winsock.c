@@ -228,11 +228,19 @@ W(ws_socket) {
     LOG("[winsock] socket(%s) = %x\n", type == SOCK_STREAM_ ? "tcp" : "udp", h);
     RET(3, h);
 }
+static void hosting_changed(int listening) {
+#ifdef __EMSCRIPTEN__
+    MAIN_THREAD_ASYNC_EM_ASM({
+        if (Module.lanHosting) Module.lanHosting(!!$0);
+    }, listening);
+#endif
+}
 W(ws_closesocket) {
     { Sock *cs = sock_of(ARG(0)); LOG("[winsock] closesocket(%x) port %u, %d datagram(s) unread\n", ARG(0), cs ? cs->port : 0, cs && cs->dq ? 1 : 0); }
     pthread_mutex_lock(&g_lock);
     Sock *s = sock_of(ARG(0));
     if (s && s->state == ST_CONNECTED) send_frame(K_FIN, s->peer_id, s->port, s->peer_port, s->conn, NULL, 0);
+    if (s && s->state == ST_LISTEN) hosting_changed(0);
     if (s) free_sock(s);
     pthread_mutex_unlock(&g_lock);
     RET(1, s ? 0 : err(WSAENOTSOCK));
@@ -328,7 +336,7 @@ W(ws_listen) {
     Sock *s = sock_of(ARG(0));
     int rc = 0;
     if (!s || s->type != SOCK_STREAM_) rc = err(WSAENOTSOCK);
-    else { s->state = ST_LISTEN; LOG("[winsock] listen(port %u)\n", s->port); }
+    else { s->state = ST_LISTEN; hosting_changed(1); LOG("[winsock] listen(port %u)\n", s->port); }
     pthread_mutex_unlock(&g_lock);
     RET(2, rc);
 }

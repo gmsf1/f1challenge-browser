@@ -74,6 +74,7 @@ class Channel {
   }
 
   onFrame(pid: number, ws: WebSocket, msg: Uint8Array) {
+    if (msg.length === 1 && msg[0] === 0) { ws.send(msg); return; }
     if (msg.length < 10 || msg.length > MAX_FRAME || msg[0] < 1 || msg[0] > 6) return;
     const dst = msg[1];
     if (msg[0] === 2 && this.peers.has(dst)) {

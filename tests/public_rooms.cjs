@@ -55,6 +55,9 @@ async function rooms() {
   const hosts = await Promise.all(names.map(name => connect(name, 'create')));
   await connect(first, 'create', /in use/);
   const guests = await Promise.all(names.map(name => connect(name, 'join')));
+  const pong = event(hosts[0], 'message');
+  hosts[0].send(Uint8Array.of(0));
+  assert.deepEqual([...new Uint8Array((await pong)[0].data)], [0]);
   assert.deepEqual(await rooms(), names.map(name => ({name, players:2, limit:16})));
   const seen = guests.map(() => []);
   const messages = guests.map((ws,i) => {

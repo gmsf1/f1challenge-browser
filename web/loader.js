@@ -27,6 +27,7 @@ const PAGES = location.hostname.endsWith('.pages.dev');
 const PUBLIC_RELAY = PAGES ? `wss://${location.host}/relay` : WORKERS_RELAY;
 const LOCAL_DEV = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(location.hostname);
 const LOCAL_RELAY = 'ws://127.0.0.1:18991';
+const newRoomName = () => 'F1-' + crypto.randomUUID().slice(0, 8).toUpperCase();
 const hasDirectory = url => (PAGES && url === PUBLIC_RELAY) || (LOCAL_DEV && url === LOCAL_RELAY);
 if (LOCAL_DEV || PAGES) document.title += ' · Remastered';
 
@@ -818,7 +819,7 @@ async function lanConnect(base, room, listed, action) {
     ws.onmessage = (e) => {
       const f = new Uint8Array(e.data);
       if (!lan.id && f.length === 10 && f[0] === 0 && f[1] >= 1 && f[1] <= 16) { lan.id = f[1]; ok(); return; }
-      lan.deliver(f);
+      if (f.length >= 10) lan.deliver(f);
     };
   });
   lan.deliver = (f) => {
@@ -832,6 +833,13 @@ async function lanConnect(base, room, listed, action) {
   try { await hello; }
   catch (error) { ws.close(); throw error; }
   finally { clearTimeout(timeout); }
+  // Room selection and circuit loading can both outlast a proxy's idle timeout.
+  if (hasDirectory(relay)) {
+    const keepAlive = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(Uint8Array.of(0));
+    }, 20000);
+    ws.addEventListener('close', () => clearInterval(keepAlive), {once:true});
+  }
   return lan;
 }
 
@@ -855,6 +863,15 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
   if (session) await clearNetSaves(session);
   const name = params0.get('playername');
   let lan = null;
+  const badge = $('netstatus');
+  function connected(room, listed, action) {
+    badge.className = 'lan';
+    badge.textContent = [listed ? 'Public' : 'LAN', room, name, action === 'create' ? 'Multiplayer → LAN → Host' : 'Multiplayer → LAN → Refresh'].filter(Boolean).join(' · ');
+    lan.ws.onclose = () => {
+      badge.classList.add('bad');
+      badge.textContent = 'Disconnected from ' + room + '. Reopen multiplayer to reconnect.';
+    };
+  }
   if (params0.get('lan')) {
     const room = params0.get('room') || 'lobby';
     const listed = params0.get('public') === '1';
@@ -868,13 +885,7 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
       $('refresh-rooms').click();
       return;
     }
-    const badge = $('netstatus');
-    badge.className = 'lan';
-    badge.textContent = [listed ? 'Public' : 'LAN', room, name, action === 'create' ? 'Multiplayer → LAN → Host' : 'Multiplayer → LAN → Refresh'].filter(Boolean).join(' · ');
-    lan.ws.onclose = () => {
-      badge.classList.add('bad');
-      badge.textContent = 'Disconnected from ' + room + '. Reopen multiplayer to reconnect.';
-    };
+    connected(room, listed, action);
   }
   if (name) await setPlayerName(name);
   sizeCanvas();
@@ -885,12 +896,14 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
     script.onerror = () => reject(new Error('Could not download the game engine. Please retry.'));
     document.head.appendChild(script);
   });
+  let lastTrap = '';
   const M = await createRecomp({
     workerPoolSize: IOS ? 8 : 16,
     arguments: ['/opfs/' + gamePath],
     onAbort: reason => {
       if (lan) lan.ws.close();
       console.error('Game stopped', reason);
+      if (lastTrap) { fail(new Error(exe + ' stopped. ' + lastTrap)); return; }
       fail(new Error(lan ? `Multiplayer stopped in room ${params0.get('room')}. ${String(reason || 'Engine stopped').slice(0,150)}`
                          : `Could not run ${exe}. Check your installed game version, mod files and available memory.`));
     },
@@ -898,6 +911,8 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
     print: (t) => console.log(t),
     printErr: (t) => {
       console.log(t);
+      const trap = /guest trap at ([0-9a-f]+).*return address ([0-9a-f]+)/i.exec(t);
+      if (trap) lastTrap = 'Game error ' + trap[1] + ' at ' + trap[2] + '.';
       if (/^\[(winsock|miles)\]/.test(t)) (window.__net = window.__net || []).push(t);
       if (slowStart && /^\[kernel32\] ExitProcess/.test(t)) fail(new Error('Game exited during startup. Check Config.ini and the installed mod files.'));
     },
@@ -914,8 +929,10 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
       }
       for (const [k, v] of params) if (k.startsWith('rc_')) m.ENV[k.toUpperCase()] = v;   // any RC_* debugging variable, e.g. ?rc_only_draws=1-40
       m.ENV.RC_EXE = exe;
+      // The in-game Host command calls Winsock even after Play Solo. Initialize it
+      // before the game starts. No network traffic leaves the tab until lan.attach().
+      if (!session) m.ENV.RC_LAN = '1';
       if (lan) {
-        m.ENV.RC_LAN = '1';
         m.ENV.RC_LAN_ID = String(lan.id);
         if (name && validPlayerName(name)) m.ENV.RC_LAN_NAME = name;
       }
@@ -954,6 +971,39 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
   }).observe(canvas);
   const inputFrame = hookInput(M, !!session);
   if (lan) lan.attach(M);
+  else if (!session && (PAGES || (LOCAL_DEV && params.has('rooms')))) {
+    // Only offer publishing when the in-game server is actually listening.
+    const relay = PAGES ? PUBLIC_RELAY : LOCAL_RELAY;
+    M.lanHosting = listening => {
+      if (lan) {
+        lan.ws.onclose = null;
+        lan.ws.close();
+        lan = null;
+        M.lanSend = null;
+      }
+      badge.replaceChildren();
+      badge.className = listening ? 'lan' : 'hidden';
+      if (!listening) return;
+      const publish = document.createElement('button');
+      publish.textContent = 'Host publicly';
+      badge.append(publish);
+      publish.onclick = async () => {
+        publish.disabled = true;
+        const room = newRoomName();
+        try {
+          const host = await lanConnect(relay, room, true, 'create');
+          if (!publish.isConnected || host.id !== 1) { host.ws.close(); return; }
+          lan = host;
+          lan.attach(M);
+          connected(room, true, 'create');
+          badge.textContent = 'Public room · ' + room;
+        } catch {
+          publish.disabled = false;
+          publish.textContent = 'Room unavailable · Retry hosting';
+        }
+      };
+    };
+  }
   if (session) { session.client.attach(M); showNetStatus(M, session); }
   startAudio(M).catch((e) => console.warn('audio unavailable:', e));
   const poll = session ? pollLocalPad : pollGamepads;
@@ -1120,7 +1170,7 @@ async function boot() {
     const message = $('lan-msg');
     let room = $('lan-room').value.trim();
     if (!room && action === 'join') { message.textContent = 'Enter a room name or pick a public room.'; return; }
-    if (!room) room = 'F1-' + crypto.randomUUID().slice(0, 8).toUpperCase();
+    if (!room) room = newRoomName();
     if (!/^wss?:\/\//.test(url)) { message.textContent = 'The relay address starts with ws:// or wss://.'; return; }
     if (listed() && !/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,23}$/.test(room)) {
       message.textContent = 'Start the public room name with a letter or number. Use letters, numbers, spaces, _ or -.'; return;
