@@ -6,7 +6,16 @@
 import { DurableObject } from "cloudflare:workers";
 
 const MAX_PLAYERS = 16;
-const MAX_FRAME = 16 * 1024;
+const OFFICIAL = "F1 Challenge 24h";
+
+// Browsers hide HTTP errors during a WebSocket upgrade. Return a close reason before the hello.
+function decline(reason: string) {
+  const { 0: client, 1: server } = new WebSocketPair();
+  server.accept();
+  server.close(4000, reason);
+  return new Response(null, { status: 101, webSocket: client });
+}
+const MAX_FRAME = 10 + 32768; // header plus one ws_send chunk
 const STATUS_TTL_MS = 20_000;
 const STATUS_PROBE = "\\status\\";
 const STATUS_REPLY = "\\gamename\\";
@@ -14,7 +23,14 @@ const STATUS_REPLY = "\\gamename\\";
 const startsWith = (b: Uint8Array, s: string, at = 10) => b.length >= at + s.length && [...s].every((c, i) => b[at + i] === c.charCodeAt(0));
 
 class Channel {
+  constructor(readonly official: boolean) {}
+
+  get ready() {
+    return !this.official || Date.now() - (this.status.get("1:34297")?.t ?? 0) < 45_000;
+  }
+
   peers = new Map<number, WebSocket>();
+  streams = new Map<number, Set<number>>();
   // a game host's last \status\ answer, keyed "<host id>:<port>": a host in a background tab replies seconds late,
   // after the searching game has stopped listening, so the relay answers probes from here
   status = new Map<string, { reply: Uint8Array; t: number }>();
@@ -22,11 +38,12 @@ class Channel {
   connect(empty: () => void): Response {
     let pid = 0;
     for (let i = 1; i <= MAX_PLAYERS && !pid; i++) if (!this.peers.has(i)) pid = i;
-    if (!pid) return new Response("room full", { status: 503 });
+    if (!pid) return decline("Room full. Choose another room.");
     const { 0: client, 1: server } = new WebSocketPair();
     server.accept();
     server.binaryType = "arraybuffer";
     this.peers.set(pid, server);
+    this.streams.set(pid, new Set());
     server.send(new Uint8Array([0, pid, 0, 0, 0, 0, 0, 0, 0, 0]));
     server.addEventListener("message", (ev) => {
       const d = ev.data as unknown;
@@ -37,6 +54,17 @@ class Channel {
     const leave = () => {
       if (this.peers.get(pid) !== server) return;
       this.peers.delete(pid);
+      if (this.official && pid === 1) {
+        for (const guest of this.peers.values()) guest.close(4001, "Race host restarting");
+        this.peers.clear();
+      }
+      // A closed browser cannot send its own FIN. Release streams before the virtual IP is reused.
+      const fin = new Uint8Array([6, pid, 0, 0, 0, 0, 0, 0, 0, 0]);
+      for (const other of this.streams.get(pid)!) {
+        this.streams.get(other)?.delete(pid);
+        try { this.peers.get(other)?.send(fin); } catch { /* peer is closing */ }
+      }
+      this.streams.delete(pid);
       if (!this.peers.size) empty();
       for (const k of this.status.keys()) if (k.startsWith(pid + ":")) this.status.delete(k);
     };
@@ -46,10 +74,15 @@ class Channel {
   }
 
   onFrame(pid: number, ws: WebSocket, msg: Uint8Array) {
-    if (msg.length < 10 || msg.length > MAX_FRAME) return;
+    if (msg.length < 10 || msg.length > MAX_FRAME || msg[0] < 1 || msg[0] > 6) return;
     const dst = msg[1];
+    if (msg[0] === 2 && this.peers.has(dst)) {
+      this.streams.get(pid)?.add(dst);
+      this.streams.get(dst)?.add(pid);
+    }
     const sport = msg[2] | (msg[3] << 8), dport = msg[4] | (msg[5] << 8);
     if (msg[0] === 1 && startsWith(msg, STATUS_REPLY)) {
+      if (this.official && pid !== 1) return;
       this.status.set(`${pid}:${sport}`, { reply: msg.subarray(10).slice(), t: Date.now() });
     } else if (msg[0] === 1 && msg.length === 10 + STATUS_PROBE.length && startsWith(msg, STATUS_PROBE)) {
       let fresh = true, answered = false;
@@ -77,20 +110,39 @@ class Channel {
 // Unlisted rooms retain their original IDs. Listed rooms share a directory
 // object so its membership always follows the lifetime of the open sockets.
 const DIRECTORY = "public-room-directory".padEnd(49, "-"); // private IDs are at most 48 characters
-export class Room extends DurableObject {
+export class Room extends DurableObject<Env> {
   channels = new Map<string, Channel>();
 
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get("Upgrade") !== "websocket") {
-      const rooms = Array.from(this.channels, ([name, channel]) => ({ name, players: channel.peers.size, limit: MAX_PLAYERS }));
-      return Response.json(rooms, { headers: { "Cache-Control": "no-store" } });
+      const rooms = [];
+      for (const [name, channel] of this.channels) {
+        if (!channel.ready) continue;
+        const players = channel.peers.size;
+        if (channel.official) rooms.unshift({ name, players: players - 1, limit: MAX_PLAYERS - 1, dedicated: true });
+        else rooms.push({ name, players, limit: MAX_PLAYERS });
+      }
+      const headers = new Headers({ "Cache-Control": "no-store" });
+      const origin = req.headers.get("Origin") || "";
+      if (/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) headers.set("Access-Control-Allow-Origin", origin);
+      return Response.json(rooms, { headers });
     }
     const url = new URL(req.url);
     const name = url.searchParams.get("public") === "1" ? decodeURIComponent(url.pathname.slice(1)) : "";
+    const official = name === OFFICIAL;
+    if (!official && name.trim().replace(/ +/g, " ").toLowerCase() === OFFICIAL.toLowerCase())
+      return decline("Reserved room name. Choose another name.");
+    const action = url.searchParams.get("action");
+    if (official && action === "host" && !await tokenOk(this.env.RACE_TOKEN, req))
+      return new Response("unauthorized", { status: 401 });
     let channel = this.channels.get(name);
+    if (channel && (action === "create" || action === "host"))
+      return decline("Name in use. Join the room or choose another name.");
+    if ((action === "join" || (official && action !== "host")) && !channel?.ready)
+      return decline("Room unavailable. Refresh the list or create a new room.");
     if (!channel) {
-      if (this.channels.size >= 256) return new Response("directory full", { status: 503 });
-      channel = new Channel();
+      if (!official && this.channels.size >= 256 + Number(this.channels.has(OFFICIAL))) return decline("Public directory full. Try an unlisted room.");
+      channel = new Channel(official);
       this.channels.set(name, channel);
     }
     return channel.connect(() => this.channels.delete(name));
@@ -99,17 +151,18 @@ export class Room extends DurableObject {
 
 interface Env {
   ROOM: DurableObjectNamespace<Room>;
+  RACE_TOKEN?: string;     // private credential of the always-on host
   GAME?: R2Bucket;          // the owner's own copy of the game (cloud/upload_game.py), never public
   GAME_TOKEN?: string;     // secret: Authorization: Bearer <token> unlocks /game/*
 }
 
 const originOk = (o: string) => /^https:\/\/f1challenge\.[a-z0-9-]+\.workers\.dev$/.test(o) || o === "http://localhost:8007";
 
-async function tokenOk(env: Env, req: Request): Promise<boolean> {
+async function tokenOk(token: string | undefined, req: Request): Promise<boolean> {
   const given = (req.headers.get("Authorization") || "").replace(/^Bearer /, "");
-  if (!env.GAME_TOKEN || !given) return false;
+  if (!token || !given) return false;
   const sha = async (t: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)));
-  const [a, b] = await Promise.all([sha(given), sha(env.GAME_TOKEN)]);
+  const [a, b] = await Promise.all([sha(given), sha(token)]);
   const subtle = crypto.subtle as any;
   return subtle.timingSafeEqual ? subtle.timingSafeEqual(a, b) : a.every((x: number, i: number) => x === b[i]);
 }
@@ -119,7 +172,7 @@ async function game(req: Request, env: Env): Promise<Response> {
   const cors: Record<string, string> = originOk(origin) ? { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": "Authorization", Vary: "Origin" } : {};
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   if (!env.GAME || !env.GAME_TOKEN) return new Response("not enabled", { status: 503, headers: cors });
-  if (!(await tokenOk(env, req))) return new Response("unauthorized", { status: 401, headers: cors });
+  if (!(await tokenOk(env.GAME_TOKEN, req))) return new Response("unauthorized", { status: 401, headers: cors });
   const key = decodeURIComponent(new URL(req.url).pathname.slice("/game/".length));
   const obj = key ? await env.GAME.get(key) : null;
   if (!obj) return new Response("not found", { status: 404, headers: cors });

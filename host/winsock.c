@@ -176,7 +176,9 @@ static void lan_rx_frame(const uint8_t *f, uint32_t len) {
     } else {
         for (int i = 0; i < MAX_SOCKS; i++) {
             Sock *s = &g_socks[i];
-            if (s->state == ST_FREE || s->type != SOCK_STREAM_ || s->conn != conn || s->peer_id != src) continue;
+            if (s->state == ST_FREE || s->type != SOCK_STREAM_ || s->peer_id != src) continue;
+            /* Connection IDs include a nonzero player ID. FIN 0 closes all streams of a departed peer. */
+            if (s->conn != conn && !(kind == K_FIN && !conn)) continue;
             if (kind == K_SYNACK && s->state == ST_CONNECTING) { s->state = ST_CONNECTED; notify(s, FD_CONNECT, 0); notify(s, FD_WRITE, 0); }
             else if (kind == K_RST && s->state == ST_CONNECTING) { s->state = ST_OPEN; s->connect_err = WSAECONNREFUSED; notify(s, FD_CONNECT, WSAECONNREFUSED); }
             else if (kind == K_DATA && s->state == ST_CONNECTED) {

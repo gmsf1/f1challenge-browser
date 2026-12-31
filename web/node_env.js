@@ -59,10 +59,37 @@ if (process.env.RC_LAN_URL) {
   };
   Module.preRun.push(() => {
     addRunDependency('lan');
-    const ws = new WebSocket(process.env.RC_LAN_URL);
+    const host = process.env.RC_RACE_HOST;
+    if (host && !process.env.RACE_TOKEN) throw new Error('Missing RACE_TOKEN');
+    const ws = new WebSocket(process.env.RC_LAN_URL, host
+      ? {headers: {Authorization: 'Bearer ' + process.env.RACE_TOKEN}} : undefined);
+    let id = 0, ready = false, deadline = Date.now() + 180000;
+    if (host) {
+      // The stock 640x480 profile opens the circuit picker with +host.
+      Object.assign(ENV, {RC_COMPACT_MEMORY:'1', RC_NO_AUDIO:'1', RC_MAXDETAIL:'low',
+        RC_INPUT:'180:at=279:159,200:click,300:at=611:457,320:click,480:at=611:457,500:click'});
+      ws.onclose = () => process.exit(2);
+      // Ask the game locally so a cached relay response cannot mask a stalled simulation.
+      setInterval(() => {
+        if (Date.now() > deadline) { console.error('[race] host timed out'); process.exit(2); }
+        if (!id || !Module._lan_rx) return;
+        const probe = Buffer.alloc(18);
+        probe[0] = 1; probe[1] = id;
+        probe.writeUInt16LE(45000, 2);
+        probe.writeUInt16LE(34297, 4);
+        probe.write('\\status\\', 10);
+        deliver(probe);
+      }, 10000);
+    }
     ws.binaryType = 'arraybuffer';
-    let id = 0;
-    Module.lanSend = (b) => { if (ws.readyState === 1) ws.send(b); };
+    Module.lanSend = b => {
+      if (host && b[0] === 1 && b[1] === id && Buffer.from(b.subarray(10,20)).toString() === '\\gamename\\') {
+        if (!ready) console.error('[race] game answering LAN queries');
+        ready = true;
+        deadline = Date.now() + 60000;
+      }
+      if (ws.readyState === 1) ws.send(b);
+    };
     ws.onerror = () => { console.error('[lan] could not reach the relay'); process.exit(2); };
     ws.onmessage = (e) => {
       const f = new Uint8Array(e.data);

@@ -435,6 +435,7 @@
   #view-lan .stack { gap: clamp(7px, 1.5dvh, 14px); }
   #view-lan details, #view-lan .back { margin: 0; }
   #view-lan summary { padding-block: 6px; }
+  #lan-actions .btn { flex: 1; padding-inline: 6px; }
   #lan-msg:empty { display: none; }
   #public-rooms { max-height: clamp(88px, 20dvh, 190px); font-size: 13px; }
   @media (max-width: 760px) {
@@ -500,7 +501,7 @@
     #view-lan .stack { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 16px; align-items: start; }
     #view-lan .stack > div:first-child { grid-row: 1; grid-column: 1; }
     #view-lan #room-list { grid-row: 2 / span 2; grid-column: 1; }
-    #view-lan .stack > label, #lan-start, #lan-msg { grid-column: 2; }
+    #view-lan .stack > label, #lan-actions, #lan-msg { grid-column: 2; }
     #view-lan details { grid-column: 1; grid-row: 4; }
     #view-lan .back { position: absolute; right: 0; top: 0; padding: 6px 14px; }
     #view-lan { position: relative; }
@@ -696,7 +697,7 @@
             </select>
           </label>
           <label class="field">Room name
-            <input id="lan-room" placeholder="f1" maxlength="24" autocomplete="off" spellcheck="false">
+            <input id="lan-room" placeholder="Automatic for new rooms" maxlength="24" autocomplete="off" spellcheck="false">
           </label>
           <label class="field">Player name
             <input id="lan-name" placeholder="Optional" maxlength="20" autocomplete="off" spellcheck="false">
@@ -707,8 +708,11 @@
           </label>
           <p class="small">The relay address is filled in for you on the hosted demo. To run your own: <kbd>uv run --with websockets python server/lan_relay.py</kbd>. Two players on one computer: use two different browsers.</p>
           </details>
-          <button id="lan-start" class="btn" type="button">Enter room</button>
-          <p id="lan-msg" class="msg"></p>
+          <div id="lan-actions" class="row">
+            <button id="lan-start" class="btn" type="button">Create room</button>
+            <button id="lan-join" class="btn ghost" type="button">Join by name</button>
+          </div>
+          <p id="lan-msg" class="msg" role="alert"></p>
         </div>
       </section>
 

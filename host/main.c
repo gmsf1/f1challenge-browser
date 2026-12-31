@@ -18,6 +18,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define GUEST_COMMAND "\"" GUEST_ROOT "\\" PROFILE_GUEST_EXE "\""
+const char *g_command_line = GUEST_COMMAND;
 static LoadedImage g_img;
 static CPU g_cpu;
 
@@ -73,6 +75,18 @@ int main(int argc, char **argv) {
 #if defined(__EMSCRIPTEN__) && !defined(RC_NODE_BUILD)
     /* browser: the page copied the player's game folder into OPFS; reach it through /opfs */
     wasmfs_create_directory("/opfs", 0777, wasmfs_create_opfs_backend());
+#endif
+#ifdef PROFILE_GAME_ENTRY
+    const char *name = getenv("RC_LAN_NAME");
+    if (name && *name && strlen(name) <= 20 && strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _'.[]-") == strlen(name)) {
+        static char command[sizeof GUEST_COMMAND + 32];
+        snprintf(command, sizeof command, GUEST_COMMAND " +name \"%s\"", name);
+        g_command_line = command;
+    }
+#endif
+#if defined(RC_NODE_BUILD) && defined(PROFILE_GAME_ENTRY)
+    if (getenv("RC_RACE_HOST"))
+        g_command_line = GUEST_COMMAND " +host +gamename \"F1 Challenge 24h\" +name Server +maxplayers 16";
 #endif
     const char *game = argc > 1 ? argv[1] : "game";
     if (!realpath(game, g_game_root)) { perror(game); return 1; }

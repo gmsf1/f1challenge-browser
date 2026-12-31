@@ -77,7 +77,7 @@ W(GetModuleFileNameA) {
 
 static uint32_t g_cmdline, g_env;
 W(GetCommandLineA) {
-    if (!g_cmdline) g_cmdline = guest_strdup("\"" GUEST_ROOT "\\" PROFILE_GUEST_EXE "\"");
+    if (!g_cmdline) g_cmdline = guest_strdup(g_command_line);
     RET(0, g_cmdline);
 }
 W(GetEnvironmentStrings) {

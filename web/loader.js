@@ -26,6 +26,8 @@ const WORKERS_RELAY = /^f1challenge\..+\.workers\.dev$/.test(location.hostname)
 const PAGES = location.hostname.endsWith('.pages.dev');
 const PUBLIC_RELAY = PAGES ? `wss://${location.host}/relay` : WORKERS_RELAY;
 const LOCAL_DEV = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(location.hostname);
+const LOCAL_RELAY = 'ws://127.0.0.1:18991';
+const hasDirectory = url => (PAGES && url === PUBLIC_RELAY) || (LOCAL_DEV && url === LOCAL_RELAY);
 if (LOCAL_DEV || PAGES) document.title += ' · Remastered';
 
 const MARKER = '.installed.json';   // { version } once every file is copied
@@ -800,15 +802,19 @@ function showNetStatus(M, session) {
 
 // Virtual LAN (host/winsock.c, server/lan_relay.py): ?lan=ws://host:8765&room=name. The relay hands out our player id (our
 // address 10.77.0.<id>) before the game starts, so the game never sees the wrong one; frames arriving before the module is up wait.
-async function lanConnect(base, room, listed) {
-  const ws = new WebSocket(base.replace(/\/$/, '') + '/' + encodeURIComponent(room) + (listed ? '?public=1' : ''));
+async function lanConnect(base, room, listed, action) {
+  const relay = base.replace(/\/$/, '');
+  const query = listed || hasDirectory(relay)
+    ? '?' + new URLSearchParams({public: listed ? '1' : '0', action: action || ''}) : '';
+  const ws = new WebSocket(relay + '/' + encodeURIComponent(room) + query);
   ws.binaryType = 'arraybuffer';
   const lan = { ws, id: 0, queue: [], M: null };
   const connectionError = () => new Error('Could not connect to the LAN relay at ' + base);
   let timeout;
   const hello = new Promise((ok, fail) => {
     timeout = setTimeout(() => fail(connectionError()), 10000);
-    ws.onerror = ws.onclose = () => fail(connectionError());
+    ws.onerror = () => fail(connectionError());
+    ws.onclose = e => fail(e.code === 4000 ? new Error(e.reason) : connectionError());
     ws.onmessage = (e) => {
       const f = new Uint8Array(e.data);
       if (!lan.id && f.length === 10 && f[0] === 0 && f[1] >= 1 && f[1] <= 16) { lan.id = f[1]; ok(); return; }
@@ -852,10 +858,19 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
   if (params0.get('lan')) {
     const room = params0.get('room') || 'lobby';
     const listed = params0.get('public') === '1';
-    lan = await lanConnect(params0.get('lan'), room, listed);
+    const action = params0.get('action');
+    try { lan = await lanConnect(params0.get('lan'), room, listed, action); }
+    catch (err) {
+      if (!action) throw err;
+      clearTimeout(slowStart);
+      show('lan');
+      $('lan-msg').textContent = err.message;
+      $('refresh-rooms').click();
+      return;
+    }
     const badge = $('netstatus');
     badge.className = 'lan';
-    badge.textContent = [listed ? 'Public' : 'LAN', room, name, 'Multiplayer → LAN'].filter(Boolean).join(' · ');
+    badge.textContent = [listed ? 'Public' : 'LAN', room, name, action === 'create' ? 'Multiplayer → LAN → Host' : 'Multiplayer → LAN → Refresh'].filter(Boolean).join(' · ');
     lan.ws.onclose = () => {
       badge.classList.add('bad');
       badge.textContent = 'Disconnected from ' + room + '. Reopen multiplayer to reconnect.';
@@ -899,7 +914,11 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
       }
       for (const [k, v] of params) if (k.startsWith('rc_')) m.ENV[k.toUpperCase()] = v;   // any RC_* debugging variable, e.g. ?rc_only_draws=1-40
       m.ENV.RC_EXE = exe;
-      if (lan) { m.ENV.RC_LAN = '1'; m.ENV.RC_LAN_ID = String(lan.id); }
+      if (lan) {
+        m.ENV.RC_LAN = '1';
+        m.ENV.RC_LAN_ID = String(lan.id);
+        if (name && validPlayerName(name)) m.ENV.RC_LAN_NAME = name;
+      }
       // F1 Challenge moves its controls to a joystick whenever one is listed, so list one only if a pad is already connected
       m.ENV.RC_PADS = params.has('pads') ? params.get('pads') : (navigator.getGamepads && [...navigator.getGamepads()].some((g) => g && g.connected) ? '1' : '0');
       if (params.has('queue')) m.ENV.RC_QUEUE = params.get('queue');
@@ -1046,7 +1065,7 @@ async function boot() {
     if (params.has('autoplay') && (match || (!requested && games.length === 1))) $('play').click();
   };
   $('play').onclick = () => run().catch(fail);
-  const hosted = () => PAGES && $('lan-url').value.trim().replace(/\/$/, '') === PUBLIC_RELAY;
+  const hosted = () => hasDirectory($('lan-url').value.trim().replace(/\/$/, ''));
   const listed = () => hosted() && $('lan-public').value === 'public';
   let refreshing = false;
   async function refreshRooms() {
@@ -1054,17 +1073,17 @@ async function boot() {
     refreshing = true;
     const list = $('public-rooms');
     try {
-      const response = await fetch('/relay/rooms', {cache:'no-store', signal:AbortSignal.timeout(8000)});
+      const response = await fetch(LOCAL_DEV ? LOCAL_RELAY.replace('ws:', 'http:') + '/rooms' : '/relay/rooms', {cache:'no-store', signal:AbortSignal.timeout(8000)});
       if (!response.ok) throw new Error();
       const rooms = await response.json();
-      const entries = rooms.map(({name, players, limit}) => {
+      const entries = rooms.map(({name, players, limit, dedicated}) => {
         const button = document.createElement('button');
         button.disabled = players >= limit;
-        button.textContent = (button.disabled ? 'Full' : 'Join') + ' · ' + name + ' · ' + players + '/' + limit;
+        button.textContent = (button.disabled ? 'Full' : dedicated ? 'Join 24/7' : 'Join') + ' · ' + name + ' · ' + players + '/' + limit;
         button.onclick = () => {
           $('lan-room').value = name;
           $('lan-public').value = 'public';
-          $('lan-start').click();
+          $('lan-join').click();
         };
         return button;
       });
@@ -1080,33 +1099,42 @@ async function boot() {
   setInterval(() => { if (!document.hidden) refreshRooms(); }, 15000);
   $('go-online').onclick = () => {
     try {
-      $('lan-room').value = localStorage.getItem('rc-lan-room') || '';
+      $('lan-room').value = '';
+      $('lan-msg').textContent = '';
       $('lan-url').value = localStorage.getItem('rc-lan-url') || '';
       $('lan-name').value = localStorage.getItem('rc-lan-name') || '';
-      $('lan-public').value = localStorage.getItem('rc-lan-public') || ($('lan-room').value ? 'unlisted' : 'public');
+      $('lan-public').value = localStorage.getItem('rc-lan-public') || 'public';
     } catch {}
+    if (LOCAL_DEV && params.has('rooms')) {
+      $('lan-url').value = LOCAL_RELAY;
+      $('lan-public').value = 'public';
+    }
     if (!$('lan-url').value) $('lan-url').value = PUBLIC_RELAY || 'ws://localhost:8765';
     show('lan');
     $('lan-url').oninput();
   };
-  $('lan-start').onclick = () => {
-    const room = $('lan-room').value.trim() || 'f1', url = $('lan-url').value.trim(), name = $('lan-name').value.trim();
+  $('lan-start').onclick = () => enterRoom('create');
+  $('lan-join').onclick = () => enterRoom('join');
+  function enterRoom(action) {
+    const url = $('lan-url').value.trim(), name = $('lan-name').value.trim();
     const message = $('lan-msg');
+    let room = $('lan-room').value.trim();
+    if (!room && action === 'join') { message.textContent = 'Enter a room name or pick a public room.'; return; }
+    if (!room) room = 'F1-' + crypto.randomUUID().slice(0, 8).toUpperCase();
     if (!/^wss?:\/\//.test(url)) { message.textContent = 'The relay address starts with ws:// or wss://.'; return; }
     if (listed() && !/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,23}$/.test(room)) {
       message.textContent = 'Start the public room name with a letter or number. Use letters, numbers, spaces, _ or -.'; return;
     }
     if (name && !validPlayerName(name)) { message.textContent = "Use letters, numbers, spaces or . _ ' - [ ] in your name."; return; }
     try {
-      localStorage.setItem('rc-lan-room', room);
       localStorage.setItem('rc-lan-url', url);
       localStorage.setItem('rc-lan-name', name);
       localStorage.setItem('rc-lan-public', listed() ? 'public' : 'unlisted');
     } catch {}
-    const query = new URLSearchParams({lan:url, room, playername:name});
+    const query = new URLSearchParams({lan:url, room, playername:name, action});
     if (listed()) query.set('public', '1');
     run(null, query).catch(fail);
-  };
+  }
   for (const b of document.querySelectorAll('[data-go]')) b.onclick = () => show(b.dataset.go);
   $('archive').onchange = $('folder').onchange = async (e) => {
     if (!e.target.files.length) return;

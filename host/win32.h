@@ -64,6 +64,7 @@ void handle_close(uint32_t h);
 
 /* ------------------------------------------------------------------ paths */
 
+extern const char *g_command_line;
 extern char g_game_root[1024];   /* host folder holding the game's files */
 extern char g_user_root[1024];   /* host folder for files the game writes outside its own folder */
 #define GUEST_ROOT PROFILE_GUEST_ROOT

@@ -18,7 +18,7 @@ const sizes = [[393,852],[852,309],[360,806],[280,653],[320,568],[568,260],[667,
       });
       for (const [width,height] of sizes) {
         await page.setViewportSize({width,height});
-        for (const [view,actions] of [['loading',['pick','pick-zip','customize']],['home',['play','go-online','customize']],['lan',['lan-start']]]) {
+        for (const [view,actions] of [['loading',['pick','pick-zip','customize']],['home',['play','go-online','customize']],['lan',['lan-start','lan-join']]]) {
           const clipped = await page.evaluate(async ([view, actions]) => {
             show(view);
             await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
