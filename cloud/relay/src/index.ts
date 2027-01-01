@@ -50,6 +50,11 @@ class Channel {
   }
 
   peers = new Map<number, WebSocket>();
+  admin?: WebSocket;
+  locked = false;
+  queryPort = 0;
+  lastProbe = 0;
+  drivers = new Map<WebSocket, { id: string; name: string }>();
   streams = new Map<number, Set<number>>();
   // a game host's last \status\ answer, keyed "<host id>:<port>": a host in a background tab replies seconds late,
   // after the searching game has stopped listening, so the relay answers probes from here
@@ -62,18 +67,65 @@ class Channel {
       if (Date.now() - t >= SERVER_TTL_MS || !this.peers.has(peer)) continue;
       const { port, ...details } = info;
       const offset = this.official ? 1 : 0;
-      yield { id, room, ...details, players: info.players - offset, limit: info.limit - offset,
+      yield { id, room, ...details, locked: this.locked || info.locked, players: info.players - offset, limit: info.limit - offset,
         full: this.peers.size >= MAX_PLAYERS || info.players >= info.limit, dedicated: this.official, peer, port };
     }
   }
 
   forgetHost(pid: number) {
+    if (pid === 1) this.queryPort = 0;
     this.races.delete(pid);
     for (const key of this.status.keys()) if (key.startsWith(pid + ":")) this.status.delete(key);
   }
 
-  connect(empty: () => void, target = ""): Response {
-    const race = target ? [...this.servers("")].find(s => s.id === target) : undefined;
+  roomRace() {
+    const races = [...this.servers("")];
+    return races.find(s => !s.closed && !s.locked && !s.full) ?? races[0];
+  }
+
+  // A background tab may throttle its timer. Ask the host's GameSpy socket directly over WSS.
+  probeHost() {
+    const now = Date.now();
+    if (!this.admin || this.admin.readyState !== 1 || !this.queryPort ||
+        now - Math.max(this.lastProbe, this.races.get(1)?.t ?? 0) < 10000) return;
+    this.lastProbe = now;
+    const probe = new Uint8Array(10 + STATUS_PROBE.length);
+    probe.set([1, 1]);
+    const header = new DataView(probe.buffer);
+    header.setUint16(2, 45000, true);
+    header.setUint16(4, this.queryPort, true);
+    probe.set(new TextEncoder().encode(STATUS_PROBE), 10);
+    this.admin.send(probe);
+  }
+
+  // Only the creating socket can manage the room. A reused peer number grants no rights.
+  control(ws: WebSocket, message: string) {
+    const driver = this.drivers.get(ws);
+    if (!driver || message.length > 64) return;
+    if (message.startsWith("name ") && /^[a-zA-Z0-9 _'.\[\]-]{1,20}$/.test(message.slice(5))) {
+      driver.name = message.slice(5);
+      return;
+    }
+    if (ws !== this.admin) return;
+    if (/^query \d{4,5}$/.test(message)) {
+      const port = Number(message.slice(6));
+      if (port >= 1025 && port <= 65535) this.queryPort = port;
+      return;
+    }
+    if (message === "lock" || message === "unlock") this.locked = message === "lock";
+    else if (message.startsWith("remove ")) {
+      for (const [guest, entry] of this.drivers) {
+        if (guest !== ws && entry.id === message.slice(7)) guest.close(4002, "Removed by room admin");
+      }
+    } else if (message !== "roster") return;
+    const guests = [...this.drivers].filter(([guest]) => guest !== ws && guest.readyState === 1).map(([, entry]) => entry);
+    ws.send(JSON.stringify({ locked: this.locked, guests }));
+  }
+
+  connect(empty: () => void, target = "", create = false): Response {
+    if (this.locked) return decline("Room locked by the admin.");
+    const race = target === "auto" ? this.roomRace() : target ? [...this.servers("")].find(s => s.id === target) : undefined;
+    if (target === "auto" && !race) return decline("Waiting for the host to load a circuit. Try again shortly.");
     if (target && (!race || race.closed || race.locked || race.full))
       return decline("Server unavailable or full. Choose another race.");
     let pid = 0;
@@ -83,10 +135,13 @@ class Channel {
     server.accept();
     server.binaryType = "arraybuffer";
     this.peers.set(pid, server);
+    if (create) this.admin = server;
+    if (this.admin) this.drivers.set(server, { id: crypto.randomUUID(), name: "Driver " + pid });
     this.streams.set(pid, new Set());
     // Direct join extends the existing hello with the selected virtual peer and UDP port.
     const hello = new Uint8Array(10);
     hello[1] = pid;
+    hello[5] = Number(server === this.admin);
     if (race) {
       hello[2] = race.peer;
       new DataView(hello.buffer).setUint16(3, race.port, true);
@@ -96,15 +151,12 @@ class Channel {
       const d = ev.data as unknown;
       if (d instanceof ArrayBuffer) this.onFrame(pid, server, new Uint8Array(d));
       else if (ArrayBuffer.isView(d)) this.onFrame(pid, server, new Uint8Array(d.buffer, d.byteOffset, d.byteLength));
-      else server.send(`bad message type: ${typeof d} ${Object.prototype.toString.call(d)}`);
+      else if (typeof d === "string") this.control(server, d);
     });
     const leave = () => {
       if (this.peers.get(pid) !== server) return;
       this.peers.delete(pid);
-      if (this.official && pid === 1) {
-        for (const guest of this.peers.values()) guest.close(4001, "Race host restarting");
-        this.peers.clear();
-      }
+      this.drivers.delete(server);
       // A closed browser cannot send its own FIN. Release streams before the virtual IP is reused.
       const fin = new Uint8Array([6, pid, 0, 0, 0, 0, 0, 0, 0, 0]);
       for (const other of this.streams.get(pid)!) {
@@ -112,6 +164,11 @@ class Channel {
         try { this.peers.get(other)?.send(fin); } catch { /* peer is closing */ }
       }
       this.streams.delete(pid);
+      if (server === this.admin || (this.official && pid === 1)) {
+        for (const guest of this.peers.values()) guest.close(4001, this.official ? "Race host restarting" : "Room closed by host");
+        this.peers.clear();
+        this.drivers.clear();
+      }
       if (!this.peers.size) empty();
       this.forgetHost(pid);
     };
@@ -132,7 +189,7 @@ class Channel {
     }
     const sport = msg[2] | (msg[3] << 8), dport = msg[4] | (msg[5] << 8);
     if (msg[0] === 1 && startsWith(msg, STATUS_REPLY)) {
-      if (this.official && pid !== 1) return;
+      if ((this.official && pid !== 1) || (this.admin && this.admin !== ws)) return;
       const reply = msg.slice(10), t = Date.now();
       const info = raceInfo(reply);
       if (info) {
@@ -144,8 +201,10 @@ class Channel {
     } else if (msg[0] === 1 && msg.length === 10 + STATUS_PROBE.length && startsWith(msg, STATUS_PROBE)) {
       let fresh = true, answered = false;
       for (const [k, { reply, t }] of this.status) {
+        if (Date.now() - t >= SERVER_TTL_MS) { this.status.delete(k); continue; }
         const [hid, hport] = k.split(":").map(Number);
-        if (hport !== dport || !this.peers.has(hid) || (dst !== 0 && dst !== hid)) continue;
+        const defaultSearch = dport === 34297 && hid === 1 && hport === this.queryPort;
+        if ((!defaultSearch && hport !== dport) || !this.peers.has(hid) || (dst !== 0 && dst !== hid)) continue;
         const out = new Uint8Array(10 + reply.length);
         out.set([1, hid, msg[4], msg[5], msg[2], msg[3], 0, 0, 0, 0]);
         out.set(reply, 10);
@@ -172,17 +231,30 @@ export class Room extends DurableObject<Env> {
 
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get("Upgrade") !== "websocket") {
-      const servers = new URL(req.url).pathname === "/servers";
+      const url = new URL(req.url);
+      const servers = url.pathname === "/servers";
       const rooms = [];
       for (const [name, channel] of this.channels) {
         if (!channel.ready) continue;
+        channel.probeHost();
         if (servers) {
+          const before = rooms.length;
           for (const { peer, port, ...entry } of channel.servers(name)) rooms.push(entry);
+          if (rooms.length === before && url.searchParams.get("waiting") === "1") {
+            rooms.push({ room: name, waiting: true, locked: channel.locked, players: channel.peers.size, limit: MAX_PLAYERS });
+          }
           continue;
         }
         const players = channel.peers.size;
-        if (channel.official) rooms.unshift({ name, players: players - 1, limit: MAX_PLAYERS - 1, dedicated: true });
-        else rooms.push({ name, players, limit: MAX_PLAYERS });
+        const entry = channel.official ? { name, players: players - 1, limit: MAX_PLAYERS - 1, dedicated: true }
+          : { name, players, limit: MAX_PLAYERS };
+        if (url.searchParams.get("live") === "1") {
+          const race = channel.roomRace();
+          const state = channel.locked ? "locked" : !race ? "waiting" : race.locked ? "locked" : race.closed ? "closed" : race.full ? "full" : "open";
+          Object.assign(entry, { state });
+        }
+        if (channel.official) rooms.unshift(entry);
+        else rooms.push(entry);
       }
       const headers = new Headers({ "Cache-Control": "no-store" });
       const origin = req.headers.get("Origin") || "";
@@ -196,7 +268,7 @@ export class Room extends DurableObject<Env> {
       return decline("Reserved room name. Choose another name.");
     const action = url.searchParams.get("action");
     const target = url.searchParams.get("server");
-    if (target !== null && (!target || action !== "join" || !name)) return decline("Invalid server selection.");
+    if (target !== null && (!target || action !== "join" || (!name && target !== "auto"))) return decline("Invalid server selection.");
     if (official && action === "host" && !await tokenOk(this.env.RACE_TOKEN, req))
       return new Response("unauthorized", { status: 401 });
     let channel = this.channels.get(name);
@@ -209,7 +281,7 @@ export class Room extends DurableObject<Env> {
       channel = new Channel(official);
       this.channels.set(name, channel);
     }
-    return channel.connect(() => this.channels.delete(name), target ?? "");
+    return channel.connect(() => this.channels.delete(name), target ?? "", action === "create");
   }
 }
 

@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
     await page.locator('#pick-zip').waitFor();
     await page.locator('#archive').setInputFiles(process.argv[2]);
     // A race can end between the directory refresh and the driver clicking Join.
-    await page.route('**/servers', async route => {
+    await page.route('**/servers?waiting=1', async route => {
       const response = await route.fetch();
       const race = (await response.json()).find(s => s.dedicated);
       assert(race, 'Start the local race host first');

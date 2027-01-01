@@ -231,6 +231,7 @@ W(ws_socket) {
 static void hosting_changed(int listening) {
 #ifdef __EMSCRIPTEN__
     MAIN_THREAD_ASYNC_EM_ASM({
+        Module.lanQueryPort = 0;
         if (Module.lanHosting) Module.lanHosting(!!$0);
     }, listening);
 #endif
@@ -265,6 +266,21 @@ W(ws_bind) {
         for (int i = 0; i < MAX_SOCKS; i++)   /* ports are per protocol, and a second bind to one is refused */
             if (&g_socks[i] != s && g_socks[i].state != ST_FREE && g_socks[i].type == s->type && g_socks[i].port == port && s->type == SOCK_STREAM_) rc = err(WSAEADDRINUSE);
         if (!rc) s->port = port;
+#ifdef __EMSCRIPTEN__
+        /* F1C opens the game UDP socket before listen(), then binds the GameSpy responder. */
+        if (!rc && s->type == SOCK_DGRAM_ && port >= 1025) {
+            for (int i = 0; i < MAX_SOCKS; i++) {
+                if (g_socks[i].state != ST_LISTEN || port + 50 == g_socks[i].port) continue;
+                MAIN_THREAD_ASYNC_EM_ASM({
+                    if (!Module.lanQueryPort || $0 === 34297) {
+                        Module.lanQueryPort = $0;
+                        if (Module.lanQueryBound) Module.lanQueryBound();
+                    }
+                }, port);
+                break;
+            }
+        }
+#endif
     }
     pthread_mutex_unlock(&g_lock);
     LOG("[winsock] bind(%x, port %u) = %d\n", ARG(0), port, rc);

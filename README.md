@@ -62,7 +62,9 @@ You’ll need your own copy of **F1 Challenge ’99–’02** and a WebGPU brows
 
 Use the same game and mod version on each device. On the hosted launcher, select **LAN multiplayer** to see live race servers. Enter a driver name or leave it blank for an automatic name. Select **Join** to launch directly into team selection. The list refreshes every 15 seconds. Full, closed and password-protected games cannot be joined directly.
 
-**Rooms & hosting** opens the virtual LAN lobby. Create a public room, then use the arrows in the game to select **Multiplayer → LAN** and host a race. A public room appears immediately. Its race appears in the server list once the game answers a status query. The directory supports 256 public rooms with 16 connections each. To stay off both lists, choose **Unlisted** and share the room name. Anyone who knows the name can use **Join by name** and refresh the in-game LAN list.
+**Rooms & hosting → Create room** starts the game at Select Circuit. Choose a circuit, confirm the rules and load the track. Public rooms appear as **Waiting** until the host answers a GameSpy status query. Guests can then use **Join** in either list or **Join by name** to open team selection directly. Unlisted rooms stay off both lists. Anyone who knows the name can select Unlisted and join by name. The directory supports 256 public rooms with 16 connections each.
+
+The creator hosts the race. Use **Admin** above the game to lock or unlock the room, refresh the driver list or kick a guest. Kicking disconnects the guest once. Lock the room to prevent new connections. From the session standings, **Next session** advances the session and **Change circuit** opens the track picker. Closing the host tab ends the room.
 
 If you already started **Play Solo**, create a LAN game from the in-game Multiplayer menu. The race stays private until you click **Host publicly** on the practice screen.
 

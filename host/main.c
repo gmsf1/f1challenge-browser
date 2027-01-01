@@ -77,15 +77,20 @@ int main(int argc, char **argv) {
     wasmfs_create_directory("/opfs", 0777, wasmfs_create_opfs_backend());
 #endif
 #ifdef PROFILE_GAME_ENTRY
-    static char command[sizeof GUEST_COMMAND + 72] = GUEST_COMMAND;
+    static char command[sizeof GUEST_COMMAND + 96] = GUEST_COMMAND;
     const char *name = getenv("RC_LAN_NAME");
     if (name && *name && strlen(name) <= 20 && strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _'.[]-") == strlen(name)) {
         snprintf(command, sizeof command, GUEST_COMMAND " +name \"%s\"", name);
     }
     const char *target = getenv("RC_LAN_CONNECT");
+    const char *host = getenv("RC_LAN_HOST");
     unsigned peer, port;
     char extra;
-    if (target && getenv("RC_LAN") && strlen(target) <= 8 &&
+    if (host && *host && getenv("RC_LAN") && strlen(host) <= 24 &&
+        strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-") == strlen(host)) {
+        size_t used = strlen(command);
+        snprintf(command + used, sizeof command - used, " +host +gamename \"%s\" +maxplayers 16", host);
+    } else if (target && getenv("RC_LAN") && strlen(target) <= 8 &&
         sscanf(target, "%u:%u%c", &peer, &port, &extra) == 2 &&
         peer >= 1 && peer <= 16 && port >= 1025 && port <= 65535) {
         size_t used = strlen(command);

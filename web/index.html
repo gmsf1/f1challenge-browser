@@ -423,6 +423,12 @@
   #view-servers h2 { margin: 0; font: italic 800 clamp(22px, 4vw, 32px)/1.1 Barlow, system-ui, sans-serif; }
   #view-servers .back { position: static; padding-inline: 0; margin: 0; }
   #server-msg { margin: 0; }
+  #room-admin { width: min(94vw, 410px); max-height: 90dvh; overflow: auto; }
+  #room-admin .row, #admin-drivers li { align-items: center; justify-content: space-between; margin: 0; flex-wrap: wrap; }
+  #room-admin .row + .row { margin-top: 10px; }
+  #room-admin .row .btn { flex: auto; }
+  #admin-drivers { margin-block: 14px; }
+  #room-admin .btn { min-height: 44px; padding: 8px 12px; }
   #view-servers .btn { padding: 8px 12px; min-height: 44px; font-size: 14px; }
   #view-servers .field { grid-template-columns: auto minmax(0, 1fr); align-items: center; margin-block: 12px; }
   #server-list { grid-template-columns: minmax(0, 1fr); overflow-y: auto; max-height: clamp(92px, 43dvh, 440px); margin-top: 12px; }
@@ -557,6 +563,20 @@
   <div id="stage">
     <canvas id="canvas" width="1024" height="768" tabindex="0"></canvas>
     <div id="netstatus" class="hidden"></div>
+    <dialog id="room-admin" aria-labelledby="admin-title">
+      <h2 id="admin-title">Room admin</h2>
+      <p id="admin-hint" class="small">Return to the session standings to change circuits or advance.</p>
+      <div class="row">
+        <button id="admin-circuit" class="btn ghost" disabled>Change circuit</button>
+        <button id="admin-next" class="btn ghost" disabled>Next session</button>
+      </div>
+      <div class="row">
+        <button id="admin-lock" class="btn" disabled>Lock room</button>
+        <button id="admin-refresh" class="btn ghost">Refresh</button>
+        <button id="admin-close" class="btn ghost">Done</button>
+      </div>
+      <ul id="admin-drivers" class="players" aria-live="polite"></ul>
+    </dialog>
     <div id="game-tools">
       <button id="touch-toggle" aria-label="Touch controls" aria-controls="touch-pad" aria-pressed="true" title="Show or hide touch controls">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -729,7 +749,7 @@
         <div class="stack">
           <div>
             <h2 style="margin:0">LAN Multiplayer</h2>
-            <p class="small" style="margin:4px 0 0">In the game, use the arrows to select Multiplayer, then ✓. Host on LAN or refresh to join.</p>
+            <p class="small" style="margin:4px 0 0">Create a room to choose a circuit. Join a live room to go straight to team selection.</p>
           </div>
           <div id="room-list" class="hidden">
             <div class="row"><h3>Public rooms</h3><button id="refresh-rooms" type="button">Refresh</button></div>

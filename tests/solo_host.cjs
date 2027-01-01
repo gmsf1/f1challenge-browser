@@ -32,12 +32,15 @@ const assert = require('node:assert/strict');
     await button.waitFor({timeout:90000});
     assert.deepEqual(sockets, []);
     await button.click();
-    await page.waitForFunction(() => document.querySelector('#netstatus').textContent.startsWith('Public room'));
+    await page.waitForFunction(() => document.querySelector('#netstatus').querySelector('button')?.textContent === 'Admin');
     const room = decodeURIComponent(new URL(sockets[0]).pathname.slice(1));
-    await page.waitForFunction(async room => {
+    let race;
+    for (let i = 0; i < 60 && !race; i++) {
       const servers = await (await fetch('http://127.0.0.1:18991/servers')).json();
-      return servers.some(s => s.room === room && s.circuit === '2002 Australia' && !s.closed);
-    }, room, {polling:1000, timeout:60000});
+      race = servers.find(s => s.room === room && s.circuit === '2002 Australia' && !s.closed);
+      if (!race) await page.waitForTimeout(1000);
+    }
+    assert(race, 'Published Solo host missing from server list');
     console.log('Published Solo race listed before the first guest connected');
     const ws = new WebSocket(sockets[0].replace('action=create','action=join'));
     ws.binaryType = 'arraybuffer';

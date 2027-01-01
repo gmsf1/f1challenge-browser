@@ -308,7 +308,7 @@ static WGPUTexture g_history;
 static int g_smooth, g_midpoint;
 #ifdef __EMSCRIPTEN__
 static FramePacing g_pacing;
-static int g_scene_draws, g_last_scene;
+static int g_scene_draws, g_last_scene, g_preview_draws, g_last_preview;
 #endif
 
 static void post_rebind(void) {   /* the back buffer was (re)created */
@@ -318,7 +318,7 @@ static void post_rebind(void) {   /* the back buffer was (re)created */
     g_midpoint = 0;
 #ifdef __EMSCRIPTEN__
     g_pacing = (FramePacing){0};
-    g_last_scene = 0;
+    g_last_scene = g_last_preview = 0;
 #endif
     if (g_smooth) {
         WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -1544,6 +1544,7 @@ static void exec_draw(const CmdDraw *c) {
                  c->vp[2] == g_tgt_lw && c->vp[3] == g_tgt_lh;
 #ifdef __EMSCRIPTEN__
     if (camera && c->key.zen) g_scene_draws++;
+    else if (c->key.zen && c->u.flags[0] != 1) g_preview_draws++;
 #endif
     if (!g_pass) begin_pass(0, 0, 1.f, 0);
     uint32_t n = c->nverts, vertex_bytes = n * (uint32_t)sizeof(CVert);
@@ -1740,6 +1741,8 @@ static void exec_present(const CmdPresent *c) {
 #else
     (void)c;
     g_last_scene = g_scene_draws >= 50;
+    g_last_preview = !g_last_scene && g_preview_draws >= 50;
+    g_preview_draws = 0;
     g_scene_draws = 0;
     if (!g_last_scene) g_midpoint = 0;
 #endif
@@ -1967,6 +1970,7 @@ EMSCRIPTEN_KEEPALIVE void rc_set_canvas_size(int w, int h, int fill) {
     g_window_w = w; g_window_h = h; g_window_fill = fill;
 }
 EMSCRIPTEN_KEEPALIVE int rc_track_view(void) { return g_last_scene; }
+EMSCRIPTEN_KEEPALIVE int rc_preview_view(void) { return g_last_preview; }
 EMSCRIPTEN_KEEPALIVE uint32_t rc_game_width(void) { return g_game_w; }
 EMSCRIPTEN_KEEPALIVE uint32_t rc_game_height(void) { return g_game_h; }
 
