@@ -409,7 +409,7 @@
     padding: 14px 18px; z-index: 7; width: min(370px, 86%); border: 1px solid #ffffff50; border-radius: 12px;
     color: white; font: 600 14px/1.5 system-ui; text-align: center; pointer-events: none; }
   #clear-game { background: none; border: 0; color: #c9cdd6; padding: 12px 4px; text-decoration: underline; font-size: 13px; }
-  #panel:has(#view-lan:not(.hidden), #view-online:not(.hidden), #view-lobby:not(.hidden)) #game-actions,
+  #panel:has(#view-servers:not(.hidden), #view-lan:not(.hidden), #view-online:not(.hidden), #view-lobby:not(.hidden)) #game-actions,
   #panel:has(#view-loading:not(.hidden) #pick.hidden):has(#retry.hidden) #game-actions { display: none; }
   #public-rooms { display: grid; gap: 5px; overflow-y: auto; }
   #public-rooms button, #refresh-rooms { background: #24272c; color: white; border: 1px solid #ffffff38;
@@ -417,6 +417,27 @@
   #public-rooms button:disabled { opacity: .65; }
   #room-list h3 { margin: 0; font-size: 16px; }
   #room-list .row { justify-content: space-between; margin-bottom: 6px; }
+  #view-servers { width: min(100%, 660px); padding: clamp(12px, 2.2vmin, 24px); background: #101115f5;
+    border: 1px solid var(--line); border-radius: 12px; text-align: left; }
+  #view-servers .row { align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  #view-servers h2 { margin: 0; font: italic 800 clamp(22px, 4vw, 32px)/1.1 Barlow, system-ui, sans-serif; }
+  #view-servers .back { position: static; padding-inline: 0; margin: 0; }
+  #server-msg { margin: 0; }
+  #view-servers .btn { padding: 8px 12px; min-height: 44px; font-size: 14px; }
+  #view-servers .field { grid-template-columns: auto minmax(0, 1fr); align-items: center; margin-block: 12px; }
+  #server-list { grid-template-columns: minmax(0, 1fr); overflow-y: auto; max-height: clamp(92px, 43dvh, 440px); margin-top: 12px; }
+  #server-list li { background: var(--card); border-left: 3px solid var(--accent); padding: 10px 12px; }
+  #server-list li:has(:disabled) { border-color: var(--line); }
+  #server-list small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+  #server-list button { min-width: 74px; }
+  #server-list button:disabled { background: #383a41; opacity: 1; }
+  #server-msg:empty { display: none; }
+  @media (max-height: 510px), (max-width: 380px) {
+    #view-servers .field, #server-list { margin-block: 4px; }
+    #view-servers .row { gap: 4px; }
+    #view-servers .btn { font-size: 13px; padding-inline: 8px; }
+    #server-list li { padding: 6px; gap: 6px; }
+  }
   #netstatus.lan { z-index: 2; top: max(3px, env(safe-area-inset-top)); left: 50%; right: auto; transform: translateX(-50%);
     max-width: 67%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 8px; }
   #stage:is(.track,.editing) #netstatus.lan:not(.bad) { display: none; }
@@ -473,7 +494,7 @@
     #panel .brand span { display: inline; }
     #panel .brand { white-space: normal; }
     #view-lan .field { gap: 2px; }
-    #panel:has(#view-lan:not(.hidden)) header { display: none; }
+    #panel:has(#view-lan:not(.hidden), #view-servers:not(.hidden)) header { display: none; }
     #view-lan .stack { gap: 6px; }
     #view-lan h2 { font-size: 19px; }
     #view-lan .small { line-height: 1.3; }
@@ -672,12 +693,34 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="8" cy="8" r="3"/><circle cx="16" cy="8" r="3"/><path d="M2.5 19c.7-3 2.9-5 5.5-5s4.8 2 5.5 5"/><path d="M13.5 14.6c.8-.4 1.6-.6 2.5-.6 2.6 0 4.8 2 5.5 5"/></svg>
             <b>LAN multiplayer</b>
-            <span>The game's own Multiplayer lobby, over a virtual LAN: host or join a game with another player.</span>
+            <span>Join a live server or host a race.</span>
           </button>
         </div>
         <p class="small phone-tip">At Enter Name, tap Name to open the keyboard. Turn sideways for a wider view. Try Low or Medium for smoother play.</p>
         <p class="small desktop-tip" style="margin-top:22px">Press <kbd>Alt</kbd> + <kbd>Enter</kbd> for fullscreen. On Mac, use <kbd>⌥</kbd> + <kbd>Enter</kbd>.</p>
         <p class="small"><a href="#" id="reset">Open another archive or folder</a></p>
+      </section>
+
+      <section id="view-servers" class="view hidden" aria-labelledby="servers-heading">
+        <div class="row">
+          <button class="back" data-go="home">← Back</button>
+          <button id="open-rooms" class="btn ghost">Rooms &amp; hosting</button>
+        </div>
+        <label class="field">Driver name
+          <input id="server-name" placeholder="Automatic" maxlength="20" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="row">
+          <h2 id="servers-heading">Race servers</h2>
+          <button id="refresh-servers" class="btn ghost">Refresh</button>
+        </div>
+        <p id="server-msg" class="msg" role="alert"></p>
+        <ul id="server-list" class="players" aria-live="polite"></ul>
+        <template id="server-row">
+          <li>
+            <div class="who"><b></b><small></small><small></small></div>
+            <button class="btn">Join</button>
+          </li>
+        </template>
       </section>
 
       <!-- virtual LAN: the game's own multiplayer lobby, through a relay (host/winsock.c, server/lan_relay.py) -->

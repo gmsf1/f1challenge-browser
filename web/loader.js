@@ -803,10 +803,10 @@ function showNetStatus(M, session) {
 
 // Virtual LAN (host/winsock.c, server/lan_relay.py): ?lan=ws://host:8765&room=name. The relay hands out our player id (our
 // address 10.77.0.<id>) before the game starts, so the game never sees the wrong one; frames arriving before the module is up wait.
-async function lanConnect(base, room, listed, action) {
+async function lanConnect(base, room, listed, action, server) {
   const relay = base.replace(/\/$/, '');
   const query = listed || hasDirectory(relay)
-    ? '?' + new URLSearchParams({public: listed ? '1' : '0', action: action || ''}) : '';
+    ? '?' + new URLSearchParams({public: listed ? '1' : '0', action: action || '', ...(server && {server})}) : '';
   const ws = new WebSocket(relay + '/' + encodeURIComponent(room) + query);
   ws.binaryType = 'arraybuffer';
   const lan = { ws, id: 0, queue: [], M: null };
@@ -818,7 +818,17 @@ async function lanConnect(base, room, listed, action) {
     ws.onclose = e => fail(e.code === 4000 ? new Error(e.reason) : connectionError());
     ws.onmessage = (e) => {
       const f = new Uint8Array(e.data);
-      if (!lan.id && f.length === 10 && f[0] === 0 && f[1] >= 1 && f[1] <= 16) { lan.id = f[1]; ok(); return; }
+      if (!lan.id && f.length === 10 && f[0] === 0 && f[1] >= 1 && f[1] <= 16) {
+        if (server) {
+          const peer = f[2], port = f[3] | (f[4] << 8);
+          if (!peer || peer > 16 || peer === f[1] || port < 1025 || port > 65485)
+            return fail(new Error('Direct join unavailable. Refresh or use the room list.'));
+          lan.target = peer + ':' + port;
+        }
+        lan.id = f[1];
+        ok();
+        return;
+      }
       if (f.length >= 10) lan.deliver(f);
     };
   });
@@ -839,6 +849,24 @@ async function lanConnect(base, room, listed, action) {
       if (ws.readyState === WebSocket.OPEN) ws.send(Uint8Array.of(0));
     }, 20000);
     ws.addEventListener('close', () => clearInterval(keepAlive), {once:true});
+  }
+  if (listed && hasDirectory(relay)) {
+    // Query the local game, so public hosts are discoverable before the first guest arrives.
+    const probe = new Uint8Array(18);
+    probe.set([1, lan.id]);
+    const header = new DataView(probe.buffer);
+    header.setUint16(2, 45000, true);
+    header.setUint16(4, 34297, true);
+    probe.set(new TextEncoder().encode('\\status\\'), 10);
+    let timer;
+    lan.advertise = listening => {
+      clearInterval(timer);
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (!listening) { ws.send(Uint8Array.of(1)); return; }
+      timer = setInterval(() => lan.deliver(probe), 10000);
+      lan.deliver(probe);
+    };
+    ws.addEventListener('close', () => clearInterval(timer), {once:true});
   }
   return lan;
 }
@@ -866,7 +894,8 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
   const badge = $('netstatus');
   function connected(room, listed, action) {
     badge.className = 'lan';
-    badge.textContent = [listed ? 'Public' : 'LAN', room, name, action === 'create' ? 'Multiplayer → LAN → Host' : 'Multiplayer → LAN → Refresh'].filter(Boolean).join(' · ');
+    const hint = lan.target ? '' : action === 'create' ? 'Multiplayer → LAN → Host' : 'Multiplayer → LAN → Refresh';
+    badge.textContent = [listed ? 'Public' : 'LAN', room, name, hint].filter(Boolean).join(' · ');
     lan.ws.onclose = () => {
       badge.classList.add('bad');
       badge.textContent = 'Disconnected from ' + room + '. Reopen multiplayer to reconnect.';
@@ -876,13 +905,14 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
     const room = params0.get('room') || 'lobby';
     const listed = params0.get('public') === '1';
     const action = params0.get('action');
-    try { lan = await lanConnect(params0.get('lan'), room, listed, action); }
+    const server = params0.get('server');
+    try { lan = await lanConnect(params0.get('lan'), room, listed, action, server); }
     catch (err) {
       if (!action) throw err;
       clearTimeout(slowStart);
-      show('lan');
-      $('lan-msg').textContent = err.message;
-      $('refresh-rooms').click();
+      show(server ? 'servers' : 'lan');
+      $(server ? 'server-msg' : 'lan-msg').textContent = err.message;
+      $(server ? 'refresh-servers' : 'refresh-rooms').click();
       return;
     }
     connected(room, listed, action);
@@ -934,6 +964,7 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
       if (!session) m.ENV.RC_LAN = '1';
       if (lan) {
         m.ENV.RC_LAN_ID = String(lan.id);
+        if (lan.target) m.ENV.RC_LAN_CONNECT = lan.target;
         if (name && validPlayerName(name)) m.ENV.RC_LAN_NAME = name;
       }
       // F1 Challenge moves its controls to a joystick whenever one is listed, so list one only if a pad is already connected
@@ -970,8 +1001,10 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
     resize();
   }).observe(canvas);
   const inputFrame = hookInput(M, !!session);
-  if (lan) lan.attach(M);
-  else if (!session && (PAGES || (LOCAL_DEV && params.has('rooms')))) {
+  if (lan) {
+    lan.attach(M);
+    M.lanHosting = lan.advertise;
+  } else if (!session && (PAGES || (LOCAL_DEV && params.has('rooms')))) {
     // Only offer publishing when the in-game server is actually listening.
     const relay = PAGES ? PUBLIC_RELAY : LOCAL_RELAY;
     M.lanHosting = listening => {
@@ -995,6 +1028,7 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
           if (!publish.isConnected || host.id !== 1) { host.ws.close(); return; }
           lan = host;
           lan.attach(M);
+          lan.advertise(true);
           connected(room, true, 'create');
           badge.textContent = 'Public room · ' + room;
         } catch {
@@ -1049,7 +1083,8 @@ async function run(session, params0 = new URLSearchParams(location.search)) {
   setInterval(() => { if (session) poll(M); M._rc_gpu_pump(0, 0); }, 1);
   // Online, a hidden tab still has to present frames (browsers pause requestAnimationFrame there), or the
   // lockstep would freeze every other player with it. The same goes for a LAN game: a frozen peer times out.
-  if (session || lan) setInterval(() => { if (document.hidden) { poll(M); M._rc_gpu_pump(1, 0); } }, 16);
+  // A Solo player can publish a host after startup.
+  setInterval(() => { if ((session || lan) && document.hidden) { poll(M); M._rc_gpu_pump(1, 0); } }, 16);
   canvas.focus();
   window.recomp = M;
 }
@@ -1117,15 +1152,58 @@ async function boot() {
   $('play').onclick = () => run().catch(fail);
   const hosted = () => hasDirectory($('lan-url').value.trim().replace(/\/$/, ''));
   const listed = () => hosted() && $('lan-public').value === 'public';
+  const directory = LOCAL_DEV ? LOCAL_RELAY.replace('ws:', 'http:') : '/relay';
+  async function fetchList(path) {
+    const response = await fetch(directory + path, {cache:'no-store', signal:AbortSignal.timeout(8000)});
+    if (!response.ok) throw new Error();
+    return response.json();
+  }
+  function serverRow(race) {
+    const row = $('server-row').content.firstElementChild.cloneNode(true);
+    const title = race.title || race.room;
+    row.querySelector('b').textContent = title;
+    const [track, details] = row.querySelectorAll('small');
+    track.textContent = [race.circuit, race.version && 'v' + race.version].filter(Boolean).join(' · ');
+    details.textContent = [race.players + '/' + race.limit + ' drivers', race.dedicated ? 'Dedicated' :
+      race.room !== title && race.room].filter(Boolean).join(' · ');
+    const button = row.querySelector('button');
+    const state = race.locked ? 'Locked' : race.closed ? 'Closed' : race.full ? 'Full' : '';
+    button.disabled = !!state;
+    button.textContent = state || 'Join';
+    button.setAttribute('aria-label', button.textContent + ' ' + title);
+    button.dataset.server = race.id;
+    button.onclick = () => enterRoom('join', race);
+    return row;
+  }
+  let previousServers;
+  async function refreshServers() {
+    const button = $('refresh-servers'), list = $('server-list');
+    if (button.disabled || $('view-servers').classList.contains('hidden')) return;
+    button.disabled = true;
+    if (!list.textContent) list.textContent = 'Finding races…';
+    try {
+      const races = await fetchList('/servers');
+      const snapshot = JSON.stringify(races);
+      if (snapshot === previousServers) return;
+      const focused = document.activeElement.dataset.server;
+      const rows = races.map(serverRow);
+      list.replaceChildren(...(rows.length ? rows : ['No live races. Open Rooms & hosting to start one.']));
+      if (focused) Array.from(list.querySelectorAll('button')).find(b => b.dataset.server === focused)?.focus({preventScroll:true});
+      previousServers = snapshot;
+    } catch {
+      previousServers = null;
+      list.textContent = 'Server list unavailable. Refresh to retry or open Rooms & hosting.';
+    }
+    finally { button.disabled = false; }
+  }
+  $('refresh-servers').onclick = refreshServers;
   let refreshing = false;
   async function refreshRooms() {
     if (refreshing || !hosted() || $('view-lan').classList.contains('hidden')) return;
     refreshing = true;
     const list = $('public-rooms');
     try {
-      const response = await fetch(LOCAL_DEV ? LOCAL_RELAY.replace('ws:', 'http:') + '/rooms' : '/relay/rooms', {cache:'no-store', signal:AbortSignal.timeout(8000)});
-      if (!response.ok) throw new Error();
-      const rooms = await response.json();
+      const rooms = await fetchList('/rooms');
       const entries = rooms.map(({name, players, limit, dedicated}) => {
         const button = document.createElement('button');
         button.disabled = players >= limit;
@@ -1146,7 +1224,21 @@ async function boot() {
     for (const id of ['room-list','room-visibility']) $(id).classList.toggle('hidden', !hosted());
     refreshRooms();
   };
-  setInterval(() => { if (!document.hidden) refreshRooms(); }, 15000);
+  setInterval(() => { if (!document.hidden) { refreshRooms(); refreshServers(); } }, 15000);
+  function openServers() {
+    $('server-name').value = $('lan-name').value;
+    $('server-msg').textContent = '';
+    show('servers');
+    refreshServers();
+  }
+  function openRooms() {
+    show('lan');
+    $('lan-url').oninput();
+  }
+  $('open-rooms').onclick = () => {
+    $('lan-name').value = $('server-name').value;
+    openRooms();
+  };
   $('go-online').onclick = () => {
     try {
       $('lan-room').value = '';
@@ -1160,29 +1252,33 @@ async function boot() {
       $('lan-public').value = 'public';
     }
     if (!$('lan-url').value) $('lan-url').value = PUBLIC_RELAY || 'ws://localhost:8765';
-    show('lan');
-    $('lan-url').oninput();
+    const browse = PAGES || hosted();
+    document.querySelector('#view-lan .back').onclick = browse ? openServers : () => show('home');
+    if (browse) openServers();
+    else openRooms();
   };
   $('lan-start').onclick = () => enterRoom('create');
   $('lan-join').onclick = () => enterRoom('join');
-  function enterRoom(action) {
-    const url = $('lan-url').value.trim(), name = $('lan-name').value.trim();
-    const message = $('lan-msg');
-    let room = $('lan-room').value.trim();
+  function enterRoom(action, race) {
+    const url = race ? (LOCAL_DEV ? LOCAL_RELAY : PUBLIC_RELAY) : $('lan-url').value.trim();
+    const name = $(race ? 'server-name' : 'lan-name').value.trim() || (race ? 'Driver ' + crypto.randomUUID().slice(0, 6) : '');
+    const message = $(race ? 'server-msg' : 'lan-msg');
+    let room = race ? race.room : $('lan-room').value.trim();
     if (!room && action === 'join') { message.textContent = 'Enter a room name or pick a public room.'; return; }
     if (!room) room = newRoomName();
     if (!/^wss?:\/\//.test(url)) { message.textContent = 'The relay address starts with ws:// or wss://.'; return; }
-    if (listed() && !/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,23}$/.test(room)) {
+    if ((race || listed()) && !/^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,23}$/.test(room)) {
       message.textContent = 'Start the public room name with a letter or number. Use letters, numbers, spaces, _ or -.'; return;
     }
     if (name && !validPlayerName(name)) { message.textContent = "Use letters, numbers, spaces or . _ ' - [ ] in your name."; return; }
     try {
-      localStorage.setItem('rc-lan-url', url);
+      if (!race) localStorage.setItem('rc-lan-url', url);
       localStorage.setItem('rc-lan-name', name);
-      localStorage.setItem('rc-lan-public', listed() ? 'public' : 'unlisted');
+      if (!race) localStorage.setItem('rc-lan-public', listed() ? 'public' : 'unlisted');
     } catch {}
     const query = new URLSearchParams({lan:url, room, playername:name, action});
-    if (listed()) query.set('public', '1');
+    if (race || listed()) query.set('public', '1');
+    if (race) query.set('server', race.id);
     run(null, query).catch(fail);
   }
   for (const b of document.querySelectorAll('[data-go]')) b.onclick = () => show(b.dataset.go);

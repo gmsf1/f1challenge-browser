@@ -33,6 +33,12 @@ const assert = require('node:assert/strict');
     assert.deepEqual(sockets, []);
     await button.click();
     await page.waitForFunction(() => document.querySelector('#netstatus').textContent.startsWith('Public room'));
+    const room = decodeURIComponent(new URL(sockets[0]).pathname.slice(1));
+    await page.waitForFunction(async room => {
+      const servers = await (await fetch('http://127.0.0.1:18991/servers')).json();
+      return servers.some(s => s.room === room && s.circuit === '2002 Australia' && !s.closed);
+    }, room, {polling:1000, timeout:60000});
+    console.log('Published Solo race listed before the first guest connected');
     const ws = new WebSocket(sockets[0].replace('action=create','action=join'));
     ws.binaryType = 'arraybuffer';
     try {

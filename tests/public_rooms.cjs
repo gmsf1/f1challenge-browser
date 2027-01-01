@@ -5,8 +5,10 @@ const base = process.argv[2] || 'http://127.0.0.1:18991';
 const prefix = 'Check-' + Date.now().toString(36) + '-';
 const clients = [];
 const event = (ws, type) => once(ws, type, {signal: AbortSignal.timeout(10000)});
-async function connect(name, action, reason, listed = true) {
-  const path = '/' + encodeURIComponent(name) + (action ? '?public=' + Number(listed) + '&action=' + action : '');
+async function connect(name, action, reason, listed = true, server) {
+  const query = new URLSearchParams({public:Number(listed), action});
+  if (server !== undefined) query.set('server', server);
+  const path = '/' + encodeURIComponent(name) + '?' + query;
   const ws = new WebSocket(base.replace(/^http/, 'ws') + path);
   ws.binaryType = 'arraybuffer';
   clients.push(ws);
@@ -17,8 +19,26 @@ async function connect(name, action, reason, listed = true) {
     return;
   }
   const [hello] = await event(ws, 'message');
-  assert.equal(new Uint8Array(hello.data)[0], 0);
+  ws.hello = Buffer.from(hello.data);
+  assert.equal(ws.hello[0], 0);
   return ws;
+}
+async function servers() {
+  const response = await fetch(base + '/servers');
+  assert.equal(response.status, 200);
+  return (await response.json()).filter(s => s.room.startsWith(prefix));
+}
+async function advertise(ws, {port=35123, players=2, password=0, mode='openplaying'} = {}) {
+  const packet = Buffer.alloc(10);
+  packet[0] = 1;
+  packet[1] = ws.hello[1];
+  packet.writeUInt16LE(34297, 2);
+  packet.writeUInt16LE(45000, 4);
+  const echo = event(ws, 'message');
+  const status = '\\gamename\\f1comp\\gamever\\1.026\\hostname\\Test race\\hostport\\' + port +
+    '\\mapname\\Monza\\numplayers\\' + players + '\\maxplayers\\8\\gamemode\\' + mode + '\\password\\' + password;
+  ws.send(Buffer.concat([packet, Buffer.from(status)]));
+  await echo;
 }
 async function rooms() {
   const response = await fetch(base + '/rooms');
@@ -31,7 +51,12 @@ async function rooms() {
     assert.equal(race.dedicated, true);
     assert.equal(race.limit, 15);
     await connect(race.name, 'create', /in use/);
-    const driver = await connect(race.name, 'join');
+    const server = (await (await fetch(base + '/servers')).json()).find(s => s.dedicated);
+    assert.equal(server.room, race.name);
+    assert.equal(server.limit, 15);
+    const driver = await connect(race.name, 'join', null, true, server.id);
+    assert.equal(driver.hello[2], 1);
+    assert.equal(driver.hello.readUInt16LE(3), 34397);
     const status = event(driver, 'message');
     const probe = Buffer.alloc(18);
     probe[0] = 1;
@@ -47,7 +72,8 @@ async function rooms() {
   const names = Array.from({length:20}, (_,i) => prefix + (10+i));
   const first = names[0];
   await connect(first, 'join', /unavailable/, false);
-  await connect(first, 'create', null, false);
+  const unlisted = await connect(first, 'create', null, false);
+  await advertise(unlisted);
   await connect(first, 'create', /in use/, false);
   await connect(first, 'join', null, false);
   assert.deepEqual(await rooms(), []);
@@ -59,6 +85,31 @@ async function rooms() {
   hosts[0].send(Uint8Array.of(0));
   assert.deepEqual([...new Uint8Array((await pong)[0].data)], [0]);
   assert.deepEqual(await rooms(), names.map(name => ({name, players:2, limit:16})));
+  assert.deepEqual(await servers(), []);
+  const host = guests[1], room = names[1];
+  await advertise(host, {port:99999});
+  assert.deepEqual(await servers(), []);
+  await Promise.all(guests.map(ws => advertise(ws)));
+  const races = await servers();
+  assert.equal(races.length, 20);
+  const race = races.find(s => s.room === room);
+  assert.deepEqual(race, {id:race.id, room, title:'Test race', circuit:'Monza', version:'1.026',
+    players:2, limit:8, locked:false, closed:false, full:false, dedicated:false});
+  const join = reason => connect(room, 'join', reason, true, race.id);
+  const driver = await join();
+  assert.equal(driver.hello[2], 2);
+  assert.equal(driver.hello.readUInt16LE(3), 35123);
+  await connect(first, 'join', /unavailable/, true, race.id);
+  for (const state of [{password:1}, {players:8}, {mode:'closedplaying'}]) {
+    await advertise(host, state);
+    await join(/unavailable/);
+  }
+  host.send(Uint8Array.of(1));
+  await join(/unavailable/);
+  assert.equal((await servers()).length, 19);
+  await advertise(host);
+  await join(/unavailable/);
+  console.log('Public race listing, direct targets, room isolation, locked, full, closed and withdrawn servers passed');
   const seen = guests.map(() => []);
   const messages = guests.map((ws,i) => {
     ws.onmessage = e => seen[i].push([...new Uint8Array(e.data)]);
@@ -68,6 +119,7 @@ async function rooms() {
   await Promise.all(messages);
   await Promise.all(Array.from({length:14}, () => connect(first, 'join')));
   await connect(first, 'join', /full/);
+  assert((await servers()).find(s => s.room === first).full);
   assert.equal((await rooms())[0].players, 16);
   seen.forEach((packets,i) => assert.deepEqual(packets, [[1,1,1,0,2,0,0,0,0,0,i]]));
   const syn = event(guests[0], 'message');
@@ -88,5 +140,6 @@ async function rooms() {
   }));
   for (let n=0; n<20 && (await rooms()).length; n++) await new Promise(r => setTimeout(r, 200));
   assert.deepEqual(await rooms(), []);
+  assert.deepEqual(await servers(), []);
   console.log('20 simultaneous rooms, isolation, unlisted names, collisions, full room and cleanup passed');
 })().finally(() => { for (const ws of clients) ws.close(); });
